@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <link rel="icon" href="data:," />
+        <title>opfs-record-store e2e</title>
+    </head>
+    <body data-result="pending">
+        <script type="module">
+            import { createOpfsRecordStore } from '/dist/index.js'
+            import { testVersionIsolation } from './version-isolation.js'
+            import { testNativeIndexedDB } from './native-indexed-db.js'
+
+            const result = document.body
+
+            function fail(error) {
+                result.dataset.result = 'error'
+                const details = error
+                    ? `${error.name || 'Error'}: ${error.message || ''}${
+                          error.code ? ` [${error.code}]` : ''
+                      }`
+                    : String(error)
+                result.textContent = `${details}\n${
+                    error && error.stack ? error.stack : ''
+                }`
+            }
+
+            window.addEventListener('error', event => fail(event.error))
+            window.addEventListener('unhandledrejection', event =>
+                fail(event.reason)
+            )
+
+            try {
+                const namespace = `e2e-${crypto.randomUUID()}`
+                const storage = createOpfsRecordStore({
+                    namespace,
+                    storageVersion: 1,
+                    indexedFields: ['dataImageId'],
+                    maxFiles: 3,
+                })
+
+                await storage.write('a', new Uint8Array([1, 2, 3]).buffer, {
+                    dataImageId: 'x',
+                })
+                await storage.write('b', new Uint8Array([4, 5]).buffer, {
+                    dataImageId: 'y',
+                })
+                await storage.write('c', new Uint8Array([6, 7, 8, 9]).buffer, {
+                    dataImageId: 'z',
+                })
+
+                const a = await storage.read('a', 'arraybuffer')
+                if (!a) throw new Error('read a returned null')
+                if ([...new Uint8Array(a.data)].join(',') !== '1,2,3') {
+                    throw new Error('unexpected a bytes')
+                }
+                if (a.meta.metadata.dataImageId !== 'x') {
+                    throw new Error('unexpected a metadata')
+                }
+
+                const target = new SharedArrayBuffer(a.meta.size)
+                const aShared = await storage.read('a', target)
+                if (!aShared || aShared.data !== target) {
+                    throw new Error('shared read did not return target')
+                }
+                if ([...new Uint8Array(target)].join(',') !== '1,2,3') {
+                    throw new Error('unexpected shared bytes')
+                }
+
+                const allocated = await storage.read('c', 'sharedarraybuffer')
+                if (
+                    !allocated ||
+                    [...new Uint8Array(allocated.data)].join(',') !== '6,7,8,9'
+                ) {
+                    throw new Error('allocated shared read failed')
+                }
+
+                const d = await storage.write(
+                    'd',
+                    new Uint8Array([10]).buffer,
+                    { dataImageId: 'w' }
+                )
+                if (d.evicted.join(',') !== 'b') {
+                    throw new Error(`unexpected evicted: ${d.evicted}`)
+                }
+
+                if (await storage.has('b')) {
+                    throw new Error('b should be evicted')
+                }
+
+                const invalidated = await storage.invalidate('dataImageId', 'x')
+                if (invalidated.join(',') !== 'a') {
+                    throw new Error(`unexpected invalidated: ${invalidated}`)
+                }
+
+                const meta = await storage.getMeta('c')
+                if (!meta || meta.size !== 4 || meta.namespace !== namespace) {
+                    throw new Error('getMeta returned unexpected record')
+                }
+
+                const stats = await storage.stats()
+                if (stats.count !== 2 || stats.maxFiles !== 3) {
+                    throw new Error(
+                        `unexpected stats: ${JSON.stringify(stats)}`
+                    )
+                }
+
+                await storage.clear()
+                const empty = await storage.stats()
+                if (empty.count !== 0 || empty.bytes !== 0) {
+                    throw new Error('clear did not reset stats')
+                }
+
+                await storage.close()
+
+                const custom = createOpfsRecordStore({
+                    namespace: `e2e-custom-${crypto.randomUUID()}`,
+                    storageVersion: 1,
+                    indexedFields: ['dataImageId'],
+                    workerFactory: () =>
+                        new Worker('/e2e/custom.worker.js', {
+                            type: 'module',
+                        }),
+                })
+
+                await custom.write(
+                    'pixels',
+                    new Uint8Array([1, 0, 2, 0]).buffer,
+                    { dataImageId: 'pixels' }
+                )
+
+                const pixel0 = await custom.readPixel('pixels', 0)
+                const pixel1 = await custom.readPixel('pixels', 1)
+
+                if (pixel0 !== 1 || pixel1 !== 2) {
+                    throw new Error(`unexpected pixels: ${pixel0}, ${pixel1}`)
+                }
+
+                await custom.close()
+
+                const sources = createOpfsRecordStore({
+                    namespace: `e2e-sources-${crypto.randomUUID()}`,
+                    storageVersion: 1,
+                    indexedFields: ['dataImageId'],
+                })
+
+                await sources.write('text', 'hello', {
+                    dataImageId: 'text',
+                })
+                const text = await sources.read('text', 'text')
+                if (!text || text.data !== 'hello') {
+                    throw new Error('text read failed')
+                }
+
+                await sources.write(
+                    'blob',
+                    new Blob([new Uint8Array([1, 2, 3])], {
+                        type: 'image/png',
+                    }),
+                    { dataImageId: 'blob' }
+                )
+                const blob = await sources.read('blob', 'blob')
+                if (
+                    !blob ||
+                    [...new Uint8Array(await blob.data.arrayBuffer())].join(
+                        ','
+                    ) !== '1,2,3'
+                ) {
+                    throw new Error('blob read failed')
+                }
+
+                const sourceFile = new File(
+                    [new Uint8Array([4, 5])],
+                    'photo.png',
+                    {
+                        type: 'image/png',
+                        lastModified: 12_345,
+                    }
+                )
+                await sources.write('file', sourceFile, {
+                    dataImageId: 'file',
+                })
+                const file = await sources.read('file', 'file')
+                if (
+                    !file ||
+                    file.data.name !== 'file' ||
+                    [...new Uint8Array(await file.data.arrayBuffer())].join(
+                        ','
+                    ) !== '4,5'
+                ) {
+                    throw new Error('file read failed')
+                }
+
+                await sources.clear()
+                await sources.close()
+
+                const queued = createOpfsRecordStore({
+                    namespace: `e2e-queue-${crypto.randomUUID()}`,
+                    storageVersion: 1,
+                    indexedFields: ['dataImageId'],
+                })
+                const big = new Uint8Array(64 * 1024 * 1024)
+                big[0] = 17
+                big[big.length - 1] = 29
+                await queued.write(
+                    'big',
+                    big.buffer,
+                    { dataImageId: 'big' },
+                    {
+                        transfer: true,
+                    }
+                )
+                const reads = await Promise.all(
+                    Array.from({ length: 4 }, () =>
+                        queued.read('big', 'arraybuffer')
+                    )
+                )
+                for (const read of reads) {
+                    if (!read) throw new Error('concurrent read returned null')
+                    const bytes = new Uint8Array(read.data)
+                    if (
+                        bytes.length !== 64 * 1024 * 1024 ||
+                        bytes[0] !== 17 ||
+                        bytes[bytes.length - 1] !== 29
+                    ) {
+                        throw new Error(
+                            'concurrent read returned incorrect bytes'
+                        )
+                    }
+                }
+                if (!(await queued.has('big'))) {
+                    throw new Error('concurrent reads deleted the record')
+                }
+                // A failed request must not poison the queue.
+                const afterFailure = await Promise.allSettled([
+                    queued.read('big', 'invalid-target'),
+                    queued.has('big'),
+                ])
+                if (
+                    afterFailure[0].status !== 'rejected' ||
+                    afterFailure[0].reason.code !== 'INVALID_TARGET' ||
+                    afterFailure[1].status !== 'fulfilled' ||
+                    afterFailure[1].value !== true
+                ) {
+                    throw new Error(
+                        'queue did not recover after an invalid read'
+                    )
+                }
+                const ordered = await Promise.all([
+                    queued.write('ordered', 'old', { dataImageId: 'old' }),
+                    queued.read('ordered', 'text'),
+                    queued.write('ordered', 'new', { dataImageId: 'new' }),
+                    queued.read('ordered', 'text'),
+                    queued.delete('ordered'),
+                    queued.has('ordered'),
+                ])
+                if (
+                    ordered[1]?.data !== 'old' ||
+                    ordered[1]?.meta.metadata.dataImageId !== 'old' ||
+                    ordered[3]?.data !== 'new' ||
+                    ordered[3]?.meta.metadata.dataImageId !== 'new' ||
+                    ordered[4] !== true ||
+                    ordered[5] !== false
+                ) {
+                    throw new Error('queued operations executed out of order')
+                }
+                await queued.clear()
+                await queued.close()
+
+                await testVersionIsolation()
+                await testNativeIndexedDB()
+
+                result.dataset.result = 'ok'
+                result.textContent = JSON.stringify({
+                    crossOriginIsolated,
+                    namespace,
+                    stats,
+                    extension: true,
+                    sources: true,
+                    queue: true,
+                    versionIsolation: true,
+                    nativeIndexedDB: true,
+                })
+            } catch (error) {
+                fail(error)
+            }
+        </script>
+    </body>
+</html>

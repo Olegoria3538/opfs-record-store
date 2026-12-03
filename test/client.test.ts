@@ -1,0 +1,366 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createOpfsRecordStore, OpfsRecordStore } from '../src/client.js'
+import type { WorkerRequest, WorkerResponse } from '../src/worker/protocol.js'
+
+afterEach(() => vi.useRealTimers())
+
+async function flushMicrotasks(): Promise<void> {
+    for (let index = 0; index < 8; index++) {
+        await Promise.resolve()
+    }
+}
+
+function createClient(autoReady = true) {
+    const messages: WorkerRequest[] = []
+    const worker = {
+        onmessage: null as ((event: { data: WorkerResponse }) => void) | null,
+        onerror: null as ((event: { message: string }) => void) | null,
+        onmessageerror: null as (() => void) | null,
+        terminate: vi.fn(),
+        postMessage(message: WorkerRequest) {
+            messages.push(message)
+            if (message.type === 'init' && autoReady) {
+                queueMicrotask(() =>
+                    worker.onmessage!({ data: { type: 'ready' } })
+                )
+            }
+        },
+    }
+    const storage = createOpfsRecordStore({
+        namespace: 'client-test',
+        storageVersion: 1,
+        indexedFields: [],
+        workerFactory: () => worker as unknown as Worker,
+    })
+    return { storage, worker, messages }
+}
+
+describe('client close', () => {
+    it('waits for queued work longer than one second before terminating', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const { storage, worker, messages } = createClient()
+        const read = storage.read('a', 'text')
+        const close = storage.close()
+        const finished = vi.fn()
+        void close.then(finished)
+        await vi.advanceTimersByTimeAsync(2_000)
+
+        expect(messages.map(message => message.type)).toEqual(['init', 'call'])
+        expect(worker.terminate).not.toHaveBeenCalled()
+        expect(finished).not.toHaveBeenCalled()
+        await expect(storage.has('a')).rejects.toMatchObject({ code: 'CLOSED' })
+
+        worker.onmessage!({
+            data: { type: 'response', requestId: 1, ok: true, value: null },
+        })
+        await expect(read).resolves.toBeNull()
+        await Promise.resolve()
+        expect(messages.map(message => message.type)).toEqual([
+            'init',
+            'call',
+            'close',
+        ])
+        worker.onmessage!({
+            data: {
+                type: 'response',
+                requestId: 2,
+                ok: true,
+                value: undefined,
+            },
+        })
+        await close
+        expect(worker.terminate).toHaveBeenCalledOnce()
+    })
+
+    it('settles close and pending work if the worker fails while draining', async () => {
+        const { storage, worker, messages } = createClient()
+        const pending = storage.has('a')
+        const rejected = expect(pending).rejects.toMatchObject({
+            code: 'WORKER_ERROR',
+        })
+        const close = storage.close()
+        await Promise.resolve()
+        await Promise.resolve()
+        expect(messages.some(message => message.type === 'call')).toBe(true)
+        worker.onerror!({ message: 'worker crashed' })
+        await rejected
+        await close
+        await expect(storage.has('a')).rejects.toMatchObject({
+            code: 'WORKER_ERROR',
+        })
+    })
+})
+
+describe('client destroy', () => {
+    it('waits for accepted work, sends destroy and terminates', async () => {
+        const { storage, worker, messages } = createClient()
+        const pending = storage.has('a')
+        const destroy = storage.destroy()
+
+        await flushMicrotasks()
+        expect(messages.map(message => message.type)).toEqual(['init', 'call'])
+        expect(worker.terminate).not.toHaveBeenCalled()
+
+        worker.onmessage!({
+            data: { type: 'response', requestId: 1, ok: true, value: true },
+        })
+        await pending
+        await Promise.resolve()
+        expect(messages.map(message => message.type)).toEqual([
+            'init',
+            'call',
+            'destroy',
+        ])
+
+        worker.onmessage!({
+            data: {
+                type: 'response',
+                requestId: 2,
+                ok: true,
+                value: undefined,
+            },
+        })
+        await destroy
+        expect(worker.terminate).toHaveBeenCalledOnce()
+        await expect(storage.stats()).rejects.toMatchObject({ code: 'CLOSED' })
+    })
+
+    it('remains usable when destroy is rejected', async () => {
+        const { storage, worker, messages } = createClient()
+        const destroy = storage.destroy()
+
+        await flushMicrotasks()
+        expect(messages.map(message => message.type)).toEqual([
+            'init',
+            'destroy',
+        ])
+
+        worker.onmessage!({
+            data: {
+                type: 'response',
+                requestId: 1,
+                ok: false,
+                error: {
+                    name: 'OpfsRecordStoreError',
+                    code: 'STORAGE_IN_USE',
+                    message: 'busy',
+                },
+            },
+        })
+        await expect(destroy).rejects.toMatchObject({
+            code: 'STORAGE_IN_USE',
+        })
+        expect(worker.terminate).not.toHaveBeenCalled()
+
+        const call = storage.has('a')
+        await flushMicrotasks()
+        const callMessage = messages.find(message => message.type === 'call')!
+
+        worker.onmessage!({
+            data: {
+                type: 'response',
+                requestId: callMessage.requestId,
+                ok: true,
+                value: true,
+            },
+        })
+        await expect(call).resolves.toBe(true)
+
+        const close = storage.close()
+        await flushMicrotasks()
+        const closeMessage = messages.find(message => message.type === 'close')!
+
+        worker.onmessage!({
+            data: {
+                type: 'response',
+                requestId: closeMessage.requestId,
+                ok: true,
+                value: undefined,
+            },
+        })
+        await close
+    })
+})
+
+describe('synchronous factory', () => {
+    it('returns an instance immediately and holds calls until initialization completes', async () => {
+        const { storage, worker, messages } = createClient(false)
+        expect(storage).toBeInstanceOf(OpfsRecordStore)
+        expect(storage).not.toBeInstanceOf(Promise)
+        const has = storage.has('a')
+        const read = storage.read('a', 'text')
+        const close = storage.close()
+        await Promise.resolve()
+        expect(messages.map(message => message.type)).toEqual(['init'])
+        await expect(storage.has('b')).rejects.toMatchObject({ code: 'CLOSED' })
+
+        worker.onmessage!({ data: { type: 'ready' } })
+        await Promise.resolve()
+        await Promise.resolve()
+        expect(messages.map(message => message.type)).toEqual([
+            'init',
+            'call',
+            'call',
+        ])
+        worker.onmessage!({
+            data: { type: 'response', requestId: 1, ok: true, value: false },
+        })
+        worker.onmessage!({
+            data: { type: 'response', requestId: 2, ok: true, value: null },
+        })
+        await expect(has).resolves.toBe(false)
+        await expect(read).resolves.toBeNull()
+        await Promise.resolve()
+        expect(messages.map(message => message.type)).toEqual([
+            'init',
+            'call',
+            'call',
+            'close',
+        ])
+        worker.onmessage!({
+            data: {
+                type: 'response',
+                requestId: 3,
+                ok: true,
+                value: undefined,
+            },
+        })
+        await close
+        expect(worker.terminate).toHaveBeenCalledOnce()
+    })
+
+    it('rejects waiting and future operations with the initialization error', async () => {
+        const { storage, worker, messages } = createClient(false)
+        const pending = expect(storage.has('a')).rejects.toMatchObject({
+            code: 'INVALID_NAMESPACE',
+            message: 'invalid namespace',
+        })
+        worker.onmessage!({
+            data: {
+                type: 'init-error',
+                error: {
+                    name: 'OpfsRecordStoreError',
+                    code: 'INVALID_NAMESPACE',
+                    message: 'invalid namespace',
+                },
+            },
+        })
+        await pending
+        await expect(storage.read('a', 'text')).rejects.toMatchObject({
+            code: 'INVALID_NAMESPACE',
+        })
+        await storage.close()
+        expect(messages.map(message => message.type)).toEqual(['init'])
+        expect(worker.terminate).toHaveBeenCalledOnce()
+    })
+
+    it('observes an idle initialization failure before the first operation', async () => {
+        const { storage, worker } = createClient(false)
+        worker.onmessage!({
+            data: {
+                type: 'init-error',
+                error: {
+                    name: 'OpfsRecordStoreError',
+                    code: 'STORAGE_ERROR',
+                    message: 'cannot open storage',
+                },
+            },
+        })
+        // Give the runtime a turn to report any unhandled promise rejection.
+        await new Promise(resolve => setTimeout(resolve, 0))
+        await expect(storage.stats()).rejects.toMatchObject({
+            code: 'STORAGE_ERROR',
+            message: 'cannot open storage',
+        })
+        await storage.close()
+    })
+
+    it('keeps initialization timeouts observable without leaking the worker', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const { storage, worker } = createClient(false)
+        const close = storage.close()
+        await vi.advanceTimersByTimeAsync(30_000)
+        await close
+        await expect(storage.stats()).rejects.toMatchObject({
+            code: 'WORKER_ERROR',
+        })
+        expect(worker.terminate).toHaveBeenCalled()
+        expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('wraps worker factory failures as WORKER_ERROR', () => {
+        let caught: unknown
+
+        try {
+            createOpfsRecordStore({
+                namespace: 'test',
+                storageVersion: 1,
+                indexedFields: [],
+                workerFactory: () => {
+                    throw new Error('factory failed')
+                },
+            })
+        } catch (error) {
+            caught = error
+        }
+
+        expect(caught).toMatchObject({
+            code: 'WORKER_ERROR',
+            details: { name: 'Error' },
+        })
+    })
+
+    it('wraps postMessage clone failures as SERIALIZATION_ERROR', async () => {
+        const worker = {
+            onmessage: null as
+                ((event: { data: WorkerResponse }) => void) | null,
+            onerror: null,
+            onmessageerror: null,
+            terminate: vi.fn(),
+            postMessage(message: WorkerRequest) {
+                if (message.type === 'init') {
+                    queueMicrotask(() =>
+                        worker.onmessage!({ data: { type: 'ready' } })
+                    )
+                    return
+                }
+
+                throw new DOMException('Cannot clone', 'DataCloneError')
+            },
+        }
+        const storage = createOpfsRecordStore({
+            namespace: 'test',
+            storageVersion: 1,
+            indexedFields: [],
+            workerFactory: () => worker as unknown as Worker,
+        })
+
+        await expect(storage.has('a')).rejects.toMatchObject({
+            code: 'SERIALIZATION_ERROR',
+        })
+        await storage.close()
+        expect(worker.terminate).toHaveBeenCalledOnce()
+    })
+
+    it('terminates the worker if sending init fails', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const worker = {
+            terminate: vi.fn(),
+            postMessage() {
+                throw new DOMException('Cannot clone', 'DataCloneError')
+            },
+        }
+        const storage = createOpfsRecordStore({
+            namespace: 'test',
+            storageVersion: 1,
+            indexedFields: [],
+            workerFactory: () => worker as unknown as Worker,
+        })
+        await expect(storage.has('a')).rejects.toMatchObject({
+            code: 'WORKER_ERROR',
+        })
+        await storage.close()
+        expect(worker.terminate).toHaveBeenCalledOnce()
+        expect(vi.getTimerCount()).toBe(0)
+    })
+})

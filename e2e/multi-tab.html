@@ -1,0 +1,8 @@
+<!doctype html>
+<meta charset="utf-8" />
+<link rel="icon" href="data:," />
+<title>Multi-tab storage test</title>
+<script type="module">
+    import { createOpfsRecordStore } from '/dist/index.js'
+    window.openStorage = options => createOpfsRecordStore(options)
+</script>

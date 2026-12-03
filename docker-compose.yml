@@ -1,0 +1,18 @@
+services:
+    test:
+        build:
+            context: .
+            dockerfile: Dockerfile
+        init: true
+        shm_size: '2gb'
+        environment:
+            CI: '1'
+        command:
+            - sh
+            - -c
+            - >-
+                npm run typecheck &&
+                npm test &&
+                npm run e2e &&
+                npm run e2e:firefox &&
+                npm run e2e:webkit

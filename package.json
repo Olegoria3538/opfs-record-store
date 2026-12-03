@@ -1,0 +1,68 @@
+{
+  "name": "opfs-record-store",
+  "version": "0.1.0",
+  "description": "Namespace-scoped OPFS record storage with JSON metadata, indexed invalidation and LRU eviction",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./worker": {
+      "types": "./dist/worker/index.d.ts",
+      "import": "./dist/worker/index.js"
+    },
+    "./worker/default": {
+      "types": "./dist/worker/default.d.ts",
+      "import": "./dist/worker/default.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": [
+    "./dist/worker/default.js"
+  ],
+  "scripts": {
+    "build": "vite build && tsc -p tsconfig.dts.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "e2e": "npm run build && node scripts/e2e.mjs && node scripts/e2e-vite.mjs",
+    "e2e:firefox": "npm run build && node scripts/e2e-browsers.mjs firefox",
+    "e2e:webkit": "npm run build && node scripts/e2e-browsers.mjs webkit",
+    "e2e:browsers": "npm run build && node scripts/e2e-browsers.mjs",
+    "docker:test": "docker compose build && docker compose run --rm test"
+  },
+  "keywords": [
+    "opfs",
+    "storage",
+    "origin-private-file-system",
+    "indexeddb",
+    "worker",
+    "lru",
+    "cache",
+    "browser"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "^6.2.8",
+    "playwright": "^1.65.2",
+    "prettier": "^3.10.1",
+    "puppeteer-core": "^25.19.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}
