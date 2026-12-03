@@ -411,6 +411,24 @@ describe('StorageCore', () => {
         expect(result!.meta.metadata).toEqual(metadata)
     })
 
+    it('detaches metadata from the caller before file I/O', async () => {
+        const { core } = await createCore()
+        const metadata = {
+            dataImageId: 'a',
+            tags: ['x'],
+        }
+
+        const write = core.write('a', bytes(1), metadata as never)
+        metadata.tags.push('y')
+        await write
+
+        const result = await core.read('a', 'arraybuffer')
+        expect(result!.meta.metadata).toEqual({
+            dataImageId: 'a',
+            tags: ['x'],
+        })
+    })
+
     it('rejects nested metadata values', async () => {
         const { core } = await createCore()
 

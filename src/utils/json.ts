@@ -41,6 +41,7 @@ function assertJsonValue(
     assertJsonPrimitive(value, path)
 }
 
+/** Check whether a value is a plain object. */
 export function isJsonObject(value: unknown): value is JsonObject {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
         return false
@@ -50,7 +51,8 @@ export function isJsonObject(value: unknown): value is JsonObject {
     return prototype === Object.prototype || prototype === null
 }
 
-export function cloneJsonObject<M extends JsonObject>(value: M): M {
+/** Validate flat JSON metadata without cloning or mutating it. */
+export function assertFlatMetadata<M extends JsonObject>(value: M): void {
     if (!isJsonObject(value)) {
         throw new OpfsRecordStoreError(
             'INVALID_METADATA',
@@ -61,10 +63,9 @@ export function cloneJsonObject<M extends JsonObject>(value: M): M {
     for (const [key, item] of Object.entries(value)) {
         assertJsonValue(item, `metadata.${key}`)
     }
-
-    return JSON.parse(JSON.stringify(value)) as M
 }
 
+/** Validate that indexed fields contain top-level primitives. */
 export function assertIndexableMetadata<M extends JsonObject>(
     metadata: M,
     indexedFields: readonly string[]

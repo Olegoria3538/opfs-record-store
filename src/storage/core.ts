@@ -18,7 +18,7 @@ import {
     isSharedArrayBuffer,
 } from '../utils/buffer.js'
 import { assertRecordId, createFileId } from '../utils/id.js'
-import { assertIndexableMetadata, cloneJsonObject } from '../utils/json.js'
+import { assertFlatMetadata, assertIndexableMetadata } from '../utils/json.js'
 import { buildDbName, normalizeOptions } from './options.js'
 export { buildDbName } from './options.js'
 import type { FileStore } from './file-store.js'
@@ -132,8 +132,9 @@ export class StorageCore<M extends JsonObject> {
             )
         }
 
-        const clonedMetadata = cloneJsonObject(metadata)
-        assertIndexableMetadata(clonedMetadata, this.indexedFields)
+        assertFlatMetadata(metadata)
+        assertIndexableMetadata(metadata, this.indexedFields)
+        const clonedMetadata = structuredClone(metadata)
 
         const normalized = normalizeWriteSource(source)
         const file = this.generateFile(id)
