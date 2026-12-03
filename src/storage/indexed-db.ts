@@ -20,6 +20,7 @@ export function requestResult<T>(request: IDBRequest<T>): Promise<T> {
     })
 }
 
+/** Open an IndexedDB database and run the upgrade callback if needed. */
 export function openDatabase(
     name: string,
     version: number,
@@ -44,6 +45,7 @@ export function openDatabase(
     })
 }
 
+/** Delete an IndexedDB database; rejects if another connection blocks it. */
 export function deleteDatabase(name: string): Promise<void> {
     return new Promise((resolve, reject) => {
         const request = indexedDB.deleteDatabase(name)

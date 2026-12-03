@@ -26,6 +26,7 @@ type IterableDirectoryHandle = FileSystemDirectoryHandle & {
     entries(): AsyncIterableIterator<[string, FileSystemHandle]>
 }
 
+/** OPFS file store backed by synchronous access handles. */
 export class OpfsFileStore implements FileStore {
     private readonly namespace: string
     private readonly storageVersion: string

@@ -3,6 +3,7 @@ import { OpfsRecordStoreError } from '../errors.js'
 import type { JsonObject, OpfsRecordStoreOptions } from '../types.js'
 import { assertNamespace, encodeNamespace } from './namespace.js'
 
+/** Build the IndexedDB name for a namespace/version/schema. */
 export function buildDbName(namespace: string, storageVersion: string): string {
     return [
         STORAGE_NAME,
@@ -12,6 +13,7 @@ export function buildDbName(namespace: string, storageVersion: string): string {
     ].join(':')
 }
 
+/** Validate and normalize store options. */
 export function normalizeOptions<M extends JsonObject>(
     options: Omit<OpfsRecordStoreOptions<M>, 'workerFactory'>
 ): {

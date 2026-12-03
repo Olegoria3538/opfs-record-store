@@ -35,6 +35,7 @@ export type StorageCoreOptions<M extends JsonObject> = Omit<
     generateFile?: (id: string) => string
 }
 
+/** Internal orchestration of metadata, files and indexes. */
 export class StorageCore<M extends JsonObject> {
     readonly namespace: string
     readonly storageVersion: string
@@ -68,6 +69,7 @@ export class StorageCore<M extends JsonObject> {
         this.generateFile = generateFile
     }
 
+    /** Open metadata, run recovery and return a core. */
     static async create<M extends JsonObject>(
         options: StorageCoreOptions<M>
     ): Promise<StorageCore<M>> {
@@ -114,6 +116,7 @@ export class StorageCore<M extends JsonObject> {
         return core
     }
 
+    /** Write or replace a record and evict LRU entries best-effort. */
     async write(
         id: string,
         source: WriteSource,
@@ -187,6 +190,7 @@ export class StorageCore<M extends JsonObject> {
         }
     }
 
+    /** Read a record; null when metadata is absent. */
     async read(
         id: string,
         target: 'arraybuffer'
@@ -322,6 +326,7 @@ export class StorageCore<M extends JsonObject> {
         }
     }
 
+    /** Read a byte range; null when missing or out of range. */
     async readAt(
         id: string,
         offset: number,
@@ -351,12 +356,14 @@ export class StorageCore<M extends JsonObject> {
         }
     }
 
+    /** Update LRU state when `maxFiles` is finite. */
     async touch(id: string): Promise<void> {
         if (!Number.isFinite(this.maxFiles)) return
 
         await this.metaStore.touch(id, this.now())
     }
 
+    /** Return metadata without touching LRU. */
     async getMeta(id: string): Promise<StoredMeta<M> | null> {
         assertRecordId(id)
 
@@ -364,11 +371,13 @@ export class StorageCore<M extends JsonObject> {
         return record ? toStoredMeta(record) : null
     }
 
+    /** Check metadata existence. */
     async has(id: string): Promise<boolean> {
         assertRecordId(id)
         return this.metaStore.has(id)
     }
 
+    /** Delete metadata and the file; false when absent. */
     async delete(id: string): Promise<boolean> {
         assertRecordId(id)
 
@@ -380,6 +389,7 @@ export class StorageCore<M extends JsonObject> {
         return true
     }
 
+    /** Delete records whose indexed field equals the value. */
     async invalidate(name: string, value: JsonPrimitive): Promise<string[]> {
         if (!this.indexedFields.includes(name)) {
             throw new OpfsRecordStoreError(
@@ -408,10 +418,12 @@ export class StorageCore<M extends JsonObject> {
         return records.map(record => record.id)
     }
 
+    /** List metadata for every record. */
     async list(): Promise<Array<StoredMeta<M>>> {
         return this.metaStore.list()
     }
 
+    /** Return record count, total bytes and `maxFiles`. */
     async stats(): Promise<{
         count: number
         bytes: number
@@ -424,21 +436,25 @@ export class StorageCore<M extends JsonObject> {
         }
     }
 
+    /** Evict least recently used records down to `maxFiles`. */
     async prune(): Promise<string[]> {
         const evicted = await this.evict()
         return evicted.map(record => record.id)
     }
 
+    /** Delete all records and files, keeping configuration. */
     async clear(): Promise<void> {
         await this.metaStore.clear()
         await this.fileStore.clear()
     }
 
+    /** Delete current metadata and file storage. */
     async destroy(): Promise<void> {
         await this.metaStore.destroy()
         await this.fileStore.destroy()
     }
 
+    /** Close metadata; file handles are per operation. */
     close(): void {
         this.metaStore.close()
     }

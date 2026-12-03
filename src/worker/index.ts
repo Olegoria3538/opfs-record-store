@@ -14,6 +14,7 @@ export type {
     ExtensionMap,
 } from './session.js'
 
+/** Register storage RPC and optional extensions on the worker scope. */
 export function createOpfsRecordStoreWorker<
     M extends JsonObject = JsonObject,
     Ext = {},

@@ -1,3 +1,4 @@
+/** Stable codes returned by the public API. */
 export type OpfsRecordStoreErrorCode =
     // Input validation
     | 'INVALID_NAMESPACE'
@@ -33,6 +34,7 @@ export type OpfsRecordStoreErrorCode =
     | 'CONFIG_MISMATCH'
     | 'STORAGE_ERROR'
 
+/** Wire format used across the worker boundary. */
 export type SerializedError = {
     name: string
     message?: string
@@ -48,6 +50,7 @@ export class OpfsRecordStoreError extends Error {
     readonly code: OpfsRecordStoreErrorCode
     readonly details?: unknown
 
+    /** Create an error with a stable code and optional description/details. */
     constructor(
         code: OpfsRecordStoreErrorCode,
         message?: string,
@@ -100,6 +103,7 @@ export function toOpfsRecordStoreError(error: unknown): OpfsRecordStoreError {
     )
 }
 
+/** Serialize an error for `postMessage`. */
 export function serializeError(error: unknown): SerializedError {
     const normalized = toOpfsRecordStoreError(error)
     return {
@@ -110,6 +114,7 @@ export function serializeError(error: unknown): SerializedError {
     }
 }
 
+/** Restore a serialized error on the client side. */
 export function deserializeError(error: SerializedError): OpfsRecordStoreError {
     return new OpfsRecordStoreError(
         error.code ?? 'STORAGE_ERROR',
@@ -118,6 +123,7 @@ export function deserializeError(error: SerializedError): OpfsRecordStoreError {
     )
 }
 
+/** Type guard for `OpfsRecordStoreError`. */
 export function isOpfsRecordStoreError(
     error: unknown
 ): error is OpfsRecordStoreError {

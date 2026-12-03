@@ -2,6 +2,7 @@ import { OpfsRecordStoreError } from '../errors.js'
 import type { StorageBuffer } from '../types.js'
 import type { FileStore } from './file-store.js'
 
+/** In-memory file store used by tests. */
 export class MemoryFileStore implements FileStore {
     private readonly files = new Map<string, Uint8Array>()
 

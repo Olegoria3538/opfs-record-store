@@ -1,14 +1,20 @@
+/** JSON-safe primitive value. */
 export type JsonPrimitive = string | number | boolean | null
 
+/** Any JSON-safe value. */
 export type JsonValue =
     JsonPrimitive | JsonValue[] | { [key: string]: JsonValue }
 
+/** JSON-safe metadata object. */
 export type JsonObject = { [key: string]: JsonValue }
 
+/** Raw buffer types accepted by the store. */
 export type StorageBuffer = ArrayBuffer | SharedArrayBuffer
 
+/** Values accepted by `write()`. */
 export type WriteSource = ArrayBuffer | SharedArrayBuffer | Blob | File | string
 
+/** Targets accepted by `read()`. */
 export type ReadTarget =
     | 'arraybuffer'
     | 'sharedarraybuffer'
@@ -17,6 +23,7 @@ export type ReadTarget =
     | 'text'
     | SharedArrayBuffer
 
+/** Record metadata returned by the store. */
 export type StoredMeta<M extends JsonObject> = {
     id: string
     namespace: string
@@ -27,16 +34,19 @@ export type StoredMeta<M extends JsonObject> = {
     metadata: M
 }
 
+/** Result of a successful `read()`. */
 export type ReadResult<M extends JsonObject, T> = {
     data: T
     meta: StoredMeta<M>
 }
 
+/** Result of a successful `write()`. */
 export type WriteResult<M extends JsonObject> = {
     meta: StoredMeta<M>
     evicted: string[]
 }
 
+/** Write options. */
 export type WriteOptions = {
     /**
      * Transfer an ArrayBuffer to the worker instead of cloning it.
@@ -45,7 +55,9 @@ export type WriteOptions = {
     transfer?: boolean
 }
 
+/** Options accepted by `createOpfsRecordStore()`. */
 export type OpfsRecordStoreOptions<M extends JsonObject> = {
+    /** Logical storage namespace. */
     namespace: string
     /**
      * User-controlled cache namespace version. Bump it to start with a new

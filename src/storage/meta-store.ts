@@ -55,6 +55,7 @@ export type PutReadyResult<M extends JsonObject> = {
     oldFile: string | null
 }
 
+/** IndexedDB metadata, indexes and namespace configuration. */
 export class MetaStore<M extends JsonObject> {
     private readonly options: MetaStoreOptions<M>
     private readonly indexedFields: string[]
@@ -65,6 +66,7 @@ export class MetaStore<M extends JsonObject> {
         this.indexedFields = normalizeFields(options.indexedFields)
     }
 
+    /** Open the database and validate or create the namespace config. */
     async open(): Promise<void> {
         if (this.db) return
 
@@ -104,17 +106,20 @@ export class MetaStore<M extends JsonObject> {
         }
     }
 
+    /** Close the database. */
     close(): void {
         this.db?.close()
         this.db = null
     }
 
+    /** Close and delete the database. */
     async destroy(): Promise<void> {
         const dbName = this.options.dbName
         this.close()
         await deleteDatabase(dbName)
     }
 
+    /** Return the full metadata record. */
     async getRecord(id: string): Promise<MetaRecord<M> | null> {
         return runTransaction(this.database, 'files', 'readonly', async tx => {
             const record = await requestResult<MetaRecord<M> | undefined>(
@@ -124,6 +129,7 @@ export class MetaStore<M extends JsonObject> {
         })
     }
 
+    /** Check whether metadata exists. */
     async has(id: string): Promise<boolean> {
         return runTransaction(this.database, 'files', 'readonly', async tx => {
             const key = await requestResult(tx.objectStore('files').getKey(id))
@@ -131,6 +137,7 @@ export class MetaStore<M extends JsonObject> {
         })
     }
 
+    /** List full metadata records, newest access first. */
     async listRecords(): Promise<Array<MetaRecord<M>>> {
         const records = await runTransaction(
             this.database,
@@ -144,11 +151,13 @@ export class MetaStore<M extends JsonObject> {
         return records.sort((a, b) => b.accessSeq - a.accessSeq)
     }
 
+    /** List public metadata records. */
     async list(): Promise<Array<StoredMeta<M>>> {
         const records = await this.listRecords()
         return records.map(toStoredMeta)
     }
 
+    /** Commit a written file and update config/indexes atomically. */
     async putReady(input: PutReadyInput<M>): Promise<PutReadyResult<M>> {
         return runTransaction(
             this.database,
@@ -222,11 +231,13 @@ export class MetaStore<M extends JsonObject> {
         )
     }
 
+    /** Delete one metadata record. */
     async deleteById(id: string): Promise<MetaRecord<M> | null> {
         const records = await this.deleteByIds([id])
         return records[0] ?? null
     }
 
+    /** Delete several metadata records in one transaction. */
     async deleteByIds(ids: readonly string[]): Promise<Array<MetaRecord<M>>> {
         const uniqueIds = [...new Set(ids)]
 
@@ -284,6 +295,7 @@ export class MetaStore<M extends JsonObject> {
         )
     }
 
+    /** Delete records matching an indexed field value. */
     async deleteByIndex(
         name: string,
         value: JsonPrimitive
@@ -304,6 +316,7 @@ export class MetaStore<M extends JsonObject> {
         return this.deleteByIds(entries.map(entry => entry.id))
     }
 
+    /** Update access time and sequence for LRU. */
     async touch(id: string, now: number): Promise<MetaRecord<M> | null> {
         return runTransaction(
             this.database,
@@ -344,6 +357,7 @@ export class MetaStore<M extends JsonObject> {
         )
     }
 
+    /** Delete least recently used records down to `maxFiles`. */
     async evictTo(maxFiles: number): Promise<Array<MetaRecord<M>>> {
         if (!Number.isFinite(maxFiles)) return []
 
@@ -413,6 +427,7 @@ export class MetaStore<M extends JsonObject> {
         )
     }
 
+    /** Return stored record count and byte total. */
     async stats(): Promise<{
         count: number
         bytes: number
@@ -424,6 +439,7 @@ export class MetaStore<M extends JsonObject> {
         }
     }
 
+    /** Delete records and indexes, keeping config. */
     async clear(): Promise<void> {
         return runTransaction(
             this.database,
@@ -450,6 +466,7 @@ export class MetaStore<M extends JsonObject> {
         )
     }
 
+    /** Return the namespace config. */
     async getConfig(): Promise<ConfigRecord> {
         const config = await runTransaction(
             this.database,
@@ -586,6 +603,7 @@ function sameFields(a: readonly string[], b: readonly string[]): boolean {
     return a.every((value, index) => value === b[index])
 }
 
+/** Convert an internal record to the public metadata shape. */
 export function toStoredMeta<M extends JsonObject>(
     record: MetaRecord<M>
 ): StoredMeta<M> {

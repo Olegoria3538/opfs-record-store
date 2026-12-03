@@ -8,6 +8,7 @@ export function clientLockName(dbName: string): string {
     return `${dbName}:client`
 }
 
+/** Run work under the exclusive namespace lock. */
 export async function withNamespaceLock<T>(
     dbName: string,
     work: () => T | Promise<T>
@@ -55,6 +56,7 @@ export async function acquireClientLock(
     }
 }
 
+/** Count live workers holding the namespace client lock. */
 export async function countClients(dbName: string): Promise<number> {
     const locks = getLocks()
 

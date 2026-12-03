@@ -21,15 +21,18 @@ type PendingRequest = {
     reject: (error: Error) => void
 }
 
+/** Map worker extension methods to async client methods. */
 export type RemoteExt<Ext> = {
     [K in keyof Ext]: Ext[K] extends (...args: infer A) => infer R
         ? (...args: A) => Promise<Awaited<R>>
         : never
 }
 
+/** Store with typed extension methods attached. */
 export type RecordStoreWithExt<M extends JsonObject, Ext> = OpfsRecordStore<M> &
     RemoteExt<Ext>
 
+/** Namespace-scoped OPFS record store. */
 export class OpfsRecordStore<M extends JsonObject> {
     private readonly worker: Worker
     private readonly pending = new Map<number, PendingRequest>()
@@ -125,12 +128,17 @@ export class OpfsRecordStore<M extends JsonObject> {
         }
     }
 
+    /** Create a store and attach its typed extensions. */
     static create<M extends JsonObject, Ext = {}>(
         options: OpfsRecordStoreOptions<M>
     ): RecordStoreWithExt<M, Ext> {
         return attachExtensions<M, Ext>(new OpfsRecordStore<M>(options))
     }
 
+    /**
+     * Write or replace a record.
+     * Use `transfer: true` with an ArrayBuffer to avoid cloning it.
+     */
     async write(
         id: string,
         source: WriteSource,
@@ -154,20 +162,26 @@ export class OpfsRecordStore<M extends JsonObject> {
         )
     }
 
+    /** Read as an ArrayBuffer; null when the record is absent. */
     async read(
         id: string,
         target: 'arraybuffer'
     ): Promise<ReadResult<M, ArrayBuffer> | null>
+    /** Read as a SharedArrayBuffer. */
     async read(
         id: string,
         target: 'sharedarraybuffer'
     ): Promise<ReadResult<M, SharedArrayBuffer> | null>
+    /** Read as a browser-backed Blob. */
     async read(id: string, target: 'blob'): Promise<ReadResult<M, Blob> | null>
+    /** Read as a browser-backed File. */
     async read(id: string, target: 'file'): Promise<ReadResult<M, File> | null>
+    /** Read as UTF-8 text. */
     async read(
         id: string,
         target: 'text'
     ): Promise<ReadResult<M, string> | null>
+    /** Read directly into a caller-supplied SharedArrayBuffer. */
     async read(
         id: string,
         target: SharedArrayBuffer
@@ -191,18 +205,22 @@ export class OpfsRecordStore<M extends JsonObject> {
         return result
     }
 
+    /** Return metadata without reading bytes or touching LRU. */
     async getMeta(id: string): Promise<StoredMeta<M> | null> {
         return this.request<StoredMeta<M> | null>('getMeta', [id])
     }
 
+    /** Check metadata existence; does not verify the file. */
     async has(id: string): Promise<boolean> {
         return this.request<boolean>('has', [id])
     }
 
+    /** Delete a record and its file; false when it did not exist. */
     async delete(id: string): Promise<boolean> {
         return this.request<boolean>('delete', [id])
     }
 
+    /** Delete records whose indexed field equals the value. */
     async invalidate<K extends keyof M & string>(
         name: K,
         value: M[K]
@@ -210,10 +228,12 @@ export class OpfsRecordStore<M extends JsonObject> {
         return this.request<string[]>('invalidate', [name, value])
     }
 
+    /** List metadata for every record in the namespace. */
     async list(): Promise<Array<StoredMeta<M>>> {
         return this.request<Array<StoredMeta<M>>>('list', [])
     }
 
+    /** Return record count, total bytes and the `maxFiles` limit. */
     async stats(): Promise<{
         count: number
         bytes: number
@@ -222,18 +242,22 @@ export class OpfsRecordStore<M extends JsonObject> {
         return this.request('stats', [])
     }
 
+    /** Evict least recently used records down to `maxFiles`. */
     async prune(): Promise<string[]> {
         return this.request<string[]>('prune', [])
     }
 
+    /** Delete all records and files, keeping namespace configuration. */
     async clear(): Promise<void> {
         await this.request<void>('clear', [])
     }
 
+    /** Call a custom worker extension method. */
     call<T = unknown>(method: string, ...args: unknown[]): Promise<T> {
         return this.request<T>(method, args)
     }
 
+    /** Wait for accepted work, then stop the worker. */
     async close(): Promise<void> {
         if (this.closed || this.destroying) return
         this.closed = true
@@ -332,6 +356,7 @@ export class OpfsRecordStore<M extends JsonObject> {
         })
     }
 
+    /** Delete the current database and OPFS directory, then stop the worker. */
     async destroy(): Promise<void> {
         if (this.closed || this.destroying) {
             throw new OpfsRecordStoreError('CLOSED', 'Storage is closed')
@@ -432,6 +457,10 @@ export class OpfsRecordStore<M extends JsonObject> {
     }
 }
 
+/**
+ * Create a store synchronously; operations await initialization.
+ * @throws {OpfsRecordStoreError} `WORKER_ERROR` when the worker cannot be created.
+ */
 export function createOpfsRecordStore<M extends JsonObject, Ext = {}>(
     options: OpfsRecordStoreOptions<M>
 ): RecordStoreWithExt<M, Ext> {

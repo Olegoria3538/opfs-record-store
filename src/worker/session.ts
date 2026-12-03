@@ -23,33 +23,42 @@ import type {
     WorkerResponse,
 } from './protocol.js'
 
+/** Context available to worker-side extension methods. */
 export type ExtensionContext<M extends JsonObject> = {
+    /** Namespace of the current store. */
     namespace: string
+    /** Read metadata without touching LRU. */
     getMeta(id: string): Promise<StoredMeta<M> | null>
+    /** Read a byte range; null when missing or out of range. */
     readAt(
         id: string,
         offset: number,
         length: number
     ): Promise<ArrayBuffer | null>
+    /** Update LRU access time for a record. */
     touch(id: string): Promise<void>
 }
 
+/** Worker-side extension implementation. */
 export type ExtensionHandler<M extends JsonObject> = (
     ctx: ExtensionContext<M>,
     ...args: any[]
 ) => unknown
 
+/** Extension methods keyed by name. */
 export type ExtensionMap<M extends JsonObject> = Record<
     string,
     ExtensionHandler<M>
 >
 
+/** Typed extension handlers for a worker entry. */
 export type ExtensionHandlers<M extends JsonObject, Ext> = {
     [K in keyof Ext]: Ext[K] extends (...args: infer A) => infer R
         ? (ctx: ExtensionContext<M>, ...args: A) => R | Promise<R>
         : never
 }
 
+/** Options for `createOpfsRecordStoreWorker`. */
 export type CreateOpfsRecordStoreWorkerOptions<
     M extends JsonObject,
     Ext = {},
