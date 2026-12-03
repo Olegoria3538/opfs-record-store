@@ -3,14 +3,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { StorageCore } from '../src/storage/core.js'
 import { MemoryFileStore } from '../src/storage/memory-file-store.js'
 import { createOpfsRecordStoreWorker } from '../src/worker/index.js'
+import { createStorageSession } from '../src/worker/session.js'
 import type { JsonObject } from '../src/types.js'
 import type { WorkerRequest, WorkerResponse } from '../src/worker/protocol.js'
 import type { WorkerScope } from '../src/worker/scope.js'
 
+const releaseClient = vi.hoisted(() => vi.fn(async () => undefined))
 vi.mock('../src/worker/namespace-lock.js', () => ({
     withNamespaceLock: async (_dbName: string, work: () => Promise<unknown>) =>
         work(),
-    acquireClientLock: async () => async () => undefined,
+    acquireClientLock: async () => releaseClient,
     countClients: async () => 1,
 }))
 
@@ -18,6 +20,7 @@ const cores: Array<StorageCore<JsonObject>> = []
 
 afterEach(() => {
     vi.restoreAllMocks()
+    vi.clearAllMocks()
     vi.unstubAllGlobals()
     for (const core of cores.splice(0)) core.close()
 })
@@ -31,6 +34,42 @@ function deferred<T>() {
 }
 
 describe('storage worker queue', () => {
+    it('closes the session and releases its client lock after partial destruction', async () => {
+        const fileStore = new MemoryFileStore()
+        const options = {
+            namespace: crypto.randomUUID(),
+            storageVersion: '1',
+            indexedFields: ['group'],
+            maxFiles: Infinity,
+        }
+        const core = await StorageCore.create<JsonObject>({
+            ...options,
+            fileStore,
+        })
+        cores.push(core)
+        await core.write('a', 'original', { group: 'x' })
+        vi.spyOn(StorageCore, 'create').mockResolvedValue(core)
+        vi.spyOn(fileStore, 'destroy').mockRejectedValueOnce(
+            new DOMException('Cannot delete files', 'NotAllowedError')
+        )
+        const session = createStorageSession()
+        await expect(session({ type: 'init', options })).resolves.toEqual({
+            type: 'ready',
+        })
+        await expect(
+            session({ type: 'destroy', requestId: 1 })
+        ).resolves.toMatchObject({
+            type: 'fatal-error',
+            error: { code: 'PERMISSION_DENIED' },
+        })
+        expect(releaseClient).toHaveBeenCalledOnce()
+        expect(await fileStore.list()).toHaveLength(1)
+        await expect(core.stats()).rejects.toMatchObject({ code: 'CLOSED' })
+        await expect(
+            session({ type: 'call', requestId: 2, method: 'stats', args: [] })
+        ).resolves.toMatchObject({ ok: false, error: { code: 'CLOSED' } })
+    })
+
     it('serializes an extension, reads, mutations and close, and continues after errors', async () => {
         const core = await StorageCore.create<JsonObject>({
             namespace: crypto.randomUUID(),

@@ -14,6 +14,7 @@ import type {
     WriteSource,
 } from './types.js'
 import { isArrayBuffer, isSharedArrayBuffer } from './utils/buffer.js'
+import { normalizeOptions } from './storage/options.js'
 import type { WorkerRequest, WorkerResponse } from './worker/protocol.js'
 
 type PendingRequest = {
@@ -48,6 +49,7 @@ export class OpfsRecordStore<M extends JsonObject> {
     private initTimer: ReturnType<typeof setTimeout> | null = null
 
     private constructor(options: OpfsRecordStoreOptions<M>) {
+        const initOptions = normalizeOptions(options)
         let worker: Worker
 
         try {
@@ -104,13 +106,6 @@ export class OpfsRecordStore<M extends JsonObject> {
             )
         }, 30_000)
 
-        const initOptions = {
-            namespace: options.namespace,
-            storageVersion: String(options.storageVersion),
-            indexedFields: options.indexedFields.map(String),
-            maxFiles: options.maxFiles ?? Infinity,
-        }
-
         try {
             this.worker.postMessage({
                 type: 'init',
@@ -128,7 +123,7 @@ export class OpfsRecordStore<M extends JsonObject> {
         }
     }
 
-    /** Create a store and attach its typed extensions. */
+    /** Create a store and attach its typed extensions; invalid options throw synchronously. */
     static create<M extends JsonObject, Ext = {}>(
         options: OpfsRecordStoreOptions<M>
     ): RecordStoreWithExt<M, Ext> {
@@ -172,9 +167,14 @@ export class OpfsRecordStore<M extends JsonObject> {
         id: string,
         target: 'sharedarraybuffer'
     ): Promise<ReadResult<M, SharedArrayBuffer> | null>
-    /** Read as a browser-backed Blob. */
+    /** Read a file-backed Blob; deleting/replacing/evicting the record may make it unreadable. */
     async read(id: string, target: 'blob'): Promise<ReadResult<M, Blob> | null>
-    /** Read as a browser-backed File. */
+    /** Read an independent Blob copy; fully reads the file into memory under the namespace lock. */
+    async read(
+        id: string,
+        target: 'blob-copy'
+    ): Promise<ReadResult<M, Blob> | null>
+    /** Read a file-backed File; deleting/replacing/evicting the record may make it unreadable. */
     async read(id: string, target: 'file'): Promise<ReadResult<M, File> | null>
     /** Read as UTF-8 text. */
     async read(
@@ -459,7 +459,7 @@ export class OpfsRecordStore<M extends JsonObject> {
 
 /**
  * Create a store synchronously; operations await initialization.
- * @throws {OpfsRecordStoreError} `WORKER_ERROR` when the worker cannot be created.
+ * @throws {OpfsRecordStoreError} When options are invalid, or `WORKER_ERROR` when the worker cannot be created.
  */
 export function createOpfsRecordStore<M extends JsonObject, Ext = {}>(
     options: OpfsRecordStoreOptions<M>

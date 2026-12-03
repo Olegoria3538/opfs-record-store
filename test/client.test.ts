@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createOpfsRecordStore, OpfsRecordStore } from '../src/client.js'
+import { OpfsRecordStoreError } from '../src/errors.js'
+import type { JsonObject, OpfsRecordStoreOptions } from '../src/types.js'
 import type { WorkerRequest, WorkerResponse } from '../src/worker/protocol.js'
 
 afterEach(() => vi.useRealTimers())
@@ -92,6 +94,34 @@ describe('client close', () => {
 })
 
 describe('client destroy', () => {
+    it('terminates on a fatal destroy error and rejects future operations', async () => {
+        const { storage, worker, messages } = createClient()
+        const destroy = storage.destroy()
+        const rejected = expect(destroy).rejects.toMatchObject({
+            code: 'PERMISSION_DENIED',
+        })
+        await flushMicrotasks()
+        worker.onmessage!({
+            data: {
+                type: 'fatal-error',
+                error: {
+                    name: 'OpfsRecordStoreError',
+                    code: 'PERMISSION_DENIED',
+                    message: 'Cannot delete files',
+                },
+            },
+        })
+        await rejected
+        expect(worker.terminate).toHaveBeenCalled()
+        await expect(storage.stats()).rejects.toMatchObject({
+            code: 'PERMISSION_DENIED',
+        })
+        expect(messages.map(message => message.type)).toEqual([
+            'init',
+            'destroy',
+        ])
+    })
+
     it('waits for accepted work, sends destroy and terminates', async () => {
         const { storage, worker, messages } = createClient()
         const pending = storage.has('a')
@@ -183,8 +213,69 @@ describe('client destroy', () => {
 })
 
 describe('synchronous factory', () => {
+    it.each([
+        [{ storageVersion: NaN }, 'INVALID_STORAGE_VERSION'],
+        [{ storageVersion: Infinity }, 'INVALID_STORAGE_VERSION'],
+        [{ storageVersion: -Infinity }, 'INVALID_STORAGE_VERSION'],
+        [{ storageVersion: undefined }, 'INVALID_STORAGE_VERSION'],
+        [{ storageVersion: null }, 'INVALID_STORAGE_VERSION'],
+        [{ storageVersion: '' }, 'INVALID_STORAGE_VERSION'],
+        [{ indexedFields: undefined }, 'INVALID_METADATA'],
+        [{ indexedFields: null }, 'INVALID_METADATA'],
+        [{ indexedFields: 'group' }, 'INVALID_METADATA'],
+        [{ indexedFields: [42] }, 'INVALID_METADATA'],
+        [{ indexedFields: ['group', null] }, 'INVALID_METADATA'],
+        [{ indexedFields: [''] }, 'INVALID_METADATA'],
+        [{ namespace: '' }, 'INVALID_NAMESPACE'],
+        [{ maxFiles: 0 }, 'INVALID_MAX_FILES'],
+    ])(
+        'rejects invalid options %j before allocating resources',
+        (invalid, code) => {
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+            const workerFactory = vi.fn(
+                () =>
+                    ({
+                        terminate: vi.fn(),
+                        postMessage: vi.fn(),
+                    }) as unknown as Worker
+            )
+            const options = {
+                namespace: 'test',
+                storageVersion: 1,
+                indexedFields: [],
+                ...invalid,
+                workerFactory,
+            } as unknown as OpfsRecordStoreOptions<JsonObject>
+
+            for (const create of [
+                createOpfsRecordStore,
+                OpfsRecordStore.create,
+            ]) {
+                let caught: unknown
+                try {
+                    create(options)
+                } catch (error) {
+                    caught = error
+                }
+                expect(caught).toBeInstanceOf(OpfsRecordStoreError)
+                expect(caught).toMatchObject({ code })
+            }
+            expect(workerFactory).not.toHaveBeenCalled()
+            expect(vi.getTimerCount()).toBe(0)
+        }
+    )
+
     it('returns an instance immediately and holds calls until initialization completes', async () => {
         const { storage, worker, messages } = createClient(false)
+        expect(messages[0]).toEqual({
+            type: 'init',
+            options: {
+                namespace: 'client-test',
+                storageVersion: '1',
+                indexedFields: [],
+                maxFiles: Infinity,
+            },
+        })
         expect(storage).toBeInstanceOf(OpfsRecordStore)
         expect(storage).not.toBeInstanceOf(Promise)
         const has = storage.has('a')

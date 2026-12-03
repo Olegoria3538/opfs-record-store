@@ -18,6 +18,7 @@ export type ReadTarget =
     | 'arraybuffer'
     | 'sharedarraybuffer'
     | 'blob'
+    | 'blob-copy'
     | 'file'
     | 'text'
     | SharedArrayBuffer

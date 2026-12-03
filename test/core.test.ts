@@ -139,6 +139,26 @@ describe('StorageCore', () => {
         })
     })
 
+    it('reads independent Blob copies, including empty and missing records', async () => {
+        const { core } = await createCore({ maxFiles: 2 })
+        await expect(core.read('missing', 'blob-copy')).resolves.toBeNull()
+        await core.write('a', bytes(0, 128, 255), { dataImageId: 'original' })
+        await core.write('empty', new ArrayBuffer(0), { dataImageId: 'empty' })
+        const empty = await core.read('empty', 'blob-copy')
+        expect(empty!.data.size).toBe(0)
+        const copy = await core.read('a', 'blob-copy')
+        expect(copy!.data).toBeInstanceOf(Blob)
+        expect(copy!.data.type).toBe('')
+        expect(copy!.meta.metadata.dataImageId).toBe('original')
+        // Reading the copy participates in LRU just like other read targets.
+        expect(
+            (await core.write('b', 'new', { dataImageId: 'b' })).evicted
+        ).toEqual(['empty'])
+        await core.destroy()
+        expect(asBytes(await copy!.data.arrayBuffer())).toEqual([0, 128, 255])
+        expect(await empty!.data.text()).toBe('')
+    })
+
     it('writes and reads File values', async () => {
         const { core } = await createCore()
         const file = new File([new Uint8Array([4, 5])], 'photo.png', {
@@ -255,6 +275,10 @@ describe('StorageCore', () => {
             code: 'FILE_MISSING',
             details: { id: 'a', file },
         })
+        await expect(core.read('a', 'blob-copy')).rejects.toMatchObject({
+            code: 'FILE_MISSING',
+            details: { id: 'a', file },
+        })
         await expect(core.readAt('a', 0, 1)).resolves.toBeNull()
         await expect(core.has('a')).resolves.toBe(true)
         await expect(core.getMeta('a')).resolves.not.toBeNull()
@@ -272,6 +296,10 @@ describe('StorageCore', () => {
             details: { id: 'a', file, expected: 3, actual: 1 },
         })
         await expect(core.read('a', 'blob')).rejects.toMatchObject({
+            code: 'FILE_CORRUPTED',
+            details: { id: 'a', file, expected: 3, actual: 1 },
+        })
+        await expect(core.read('a', 'blob-copy')).rejects.toMatchObject({
             code: 'FILE_CORRUPTED',
             details: { id: 'a', file, expected: 3, actual: 1 },
         })

@@ -201,6 +201,10 @@ export class StorageCore<M extends JsonObject> {
         target: 'sharedarraybuffer'
     ): Promise<ReadResult<M, SharedArrayBuffer> | null>
     async read(id: string, target: 'blob'): Promise<ReadResult<M, Blob> | null>
+    async read(
+        id: string,
+        target: 'blob-copy'
+    ): Promise<ReadResult<M, Blob> | null>
     async read(id: string, target: 'file'): Promise<ReadResult<M, File> | null>
     async read(
         id: string,
@@ -268,10 +272,12 @@ export class StorageCore<M extends JsonObject> {
                 const buffer = new ArrayBuffer(size)
                 await this.fileStore.read(record.file, buffer, size)
                 data = new TextDecoder().decode(buffer)
-            } else if (target === 'arraybuffer') {
+            } else if (target === 'arraybuffer' || target === 'blob-copy') {
                 const buffer = new ArrayBuffer(size)
                 await this.fileStore.read(record.file, buffer, size)
-                data = buffer
+                // Materialize the bytes before the worker releases its namespace
+                // lock, so the returned Blob no longer depends on the OPFS file.
+                data = target === 'blob-copy' ? new Blob([buffer]) : buffer
             } else if (target === 'sharedarraybuffer') {
                 assertSharedArrayBufferAvailable()
                 const buffer = new SharedArrayBuffer(size)
@@ -290,7 +296,7 @@ export class StorageCore<M extends JsonObject> {
             } else {
                 throw new OpfsRecordStoreError(
                     'INVALID_TARGET',
-                    'read target must be "arraybuffer", "sharedarraybuffer", "blob", "file", "text" or a SharedArrayBuffer'
+                    'read target must be "arraybuffer", "sharedarraybuffer", "blob", "blob-copy", "file", "text" or a SharedArrayBuffer'
                 )
             }
         } catch (error) {

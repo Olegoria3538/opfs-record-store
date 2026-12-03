@@ -261,16 +261,22 @@ export function createStorageSession<
                 )
             }
 
-            await core.destroy()
-            await releaseClient?.()
-            releaseClient = null
-            closed = true
-
-            return {
-                type: 'response',
-                requestId: request.requestId,
-                ok: true,
-                value: undefined,
+            try {
+                await core.destroy()
+                return {
+                    type: 'response',
+                    requestId: request.requestId,
+                    ok: true,
+                    value: undefined,
+                }
+            } catch (error) {
+                // Deletion may be partial; this session must not be reused.
+                return { type: 'fatal-error', error: serializeError(error) }
+            } finally {
+                closed = true
+                core.close()
+                await releaseClient?.()
+                releaseClient = null
             }
         })
     }

@@ -54,4 +54,70 @@ export async function testNativeIndexedDB() {
     } finally {
         await storage.close()
     }
+    await testBlockedDestroy()
+}
+
+async function testBlockedDestroy() {
+    const namespace = `e2e-blocked-destroy-${crypto.randomUUID()}`
+    const options = { namespace, storageVersion: 1, indexedFields: [] }
+    const storage = createOpfsRecordStore(options)
+    let blocker
+    let deletion
+    try {
+        await storage.write('a', 'original', {})
+        const database = (await indexedDB.databases()).find(db =>
+            db.name.startsWith(`opfs-record-store:${namespace}:`)
+        )
+        blocker = await new Promise((resolve, reject) => {
+            const request = indexedDB.open(database.name)
+            request.onsuccess = () => resolve(request.result)
+            request.onerror = () => reject(request.error)
+        })
+        const requested = new Promise(resolve => {
+            blocker.onversionchange = resolve
+        })
+        let settled = false
+        deletion = storage.destroy().then(
+            () => {
+                settled = true
+                return { ok: true }
+            },
+            error => {
+                settled = true
+                return { ok: false, error }
+            }
+        )
+        await requested
+        // Allow the worker to receive blocked and deliver any premature reply.
+        await new Promise(resolve => setTimeout(resolve, 50))
+        if (settled)
+            throw new Error(
+                'destroy settled while IndexedDB deletion was blocked'
+            )
+        await navigator.locks.request(
+            `${database.name}:namespace`,
+            { ifAvailable: true },
+            lock => {
+                if (lock)
+                    throw new Error(
+                        'destroy released the namespace before deletion finished'
+                    )
+            }
+        )
+        blocker.close()
+        const result = await deletion
+        if (!result.ok) throw result.error
+        const reopened = createOpfsRecordStore(options)
+        try {
+            if ((await reopened.stats()).count !== 0)
+                throw new Error('destroy did not delete the database')
+            await reopened.destroy()
+        } finally {
+            await reopened.close()
+        }
+    } finally {
+        blocker?.close()
+        await deletion
+        await storage.close()
+    }
 }

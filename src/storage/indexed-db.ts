@@ -1,5 +1,3 @@
-import { OpfsRecordStoreError } from '../errors.js'
-
 /** Await a request; writes still need their transaction to complete. */
 export function requestResult<T>(request: IDBRequest<T>): Promise<T> {
     return new Promise<T>((resolve, reject) => {
@@ -45,20 +43,14 @@ export function openDatabase(
     })
 }
 
-/** Delete an IndexedDB database; rejects if another connection blocks it. */
+/** Wait for deletion to finish, including when other connections block it. */
 export function deleteDatabase(name: string): Promise<void> {
     return new Promise((resolve, reject) => {
         const request = indexedDB.deleteDatabase(name)
 
         request.onsuccess = () => resolve()
         request.onerror = () => reject(request.error)
-        request.onblocked = () =>
-            reject(
-                new OpfsRecordStoreError(
-                    'STORAGE_IN_USE',
-                    'IndexedDB is still open in another tab or worker'
-                )
-            )
+        // blocked is not failure: rejecting here would not cancel deletion.
     })
 }
 

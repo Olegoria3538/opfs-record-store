@@ -16,7 +16,12 @@ async function run() {
         if ((await storage.read('a', 'text'))?.data !== 'default worker') {
             throw new Error('default worker returned incorrect bytes')
         }
+        const copy = await storage.read('a', 'blob-copy')
+        const blob: Blob = copy!.data
         await storage.clear()
+        if ((await blob.text()) !== 'default worker') {
+            throw new Error('blob-copy depends on a deleted OPFS file')
+        }
     } finally {
         await storage.close()
     }

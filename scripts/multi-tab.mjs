@@ -323,6 +323,7 @@ export async function testMultipleTabs(
             }, destroyOptions),
             0
         )
+        await testBlobCopies(pages[0], pages[2])
         console.log(
             'Multi-tab E2E OK: concurrent writes/reads, metadata, settings, destroy, shared LRU'
         )
@@ -331,4 +332,87 @@ export async function testMultipleTabs(
             pages.filter(page => !page.isClosed()).map(page => page.close())
         )
     }
+}
+
+// File-backed Blobs can become unreadable when their OPFS file disappears.
+// Independent copies must remain readable after another tab removes that file.
+async function testBlobCopies(reader, writer) {
+    const options = {
+        namespace: `blob-copy-${crypto.randomUUID()}`,
+        storageVersion: 1,
+        indexedFields: ['group'],
+        maxFiles: 1,
+    }
+    await Promise.all(
+        [reader, writer].map(page =>
+            page.evaluate(async options => {
+                window.storage = window.openStorage(options)
+                await window.storage.stats()
+            }, options)
+        )
+    )
+    for (const action of [
+        'overwrite',
+        'delete',
+        'invalidate',
+        'evict',
+        'clear',
+    ]) {
+        await reader.evaluate(async action => {
+            await window.storage.write('a', `before-${action}`, {
+                group: action,
+            })
+            window.blobCopy = await window.storage.read('a', 'blob-copy')
+            if (
+                !(window.blobCopy.data instanceof Blob) ||
+                window.blobCopy.data.type !== ''
+            ) {
+                throw new Error('blob-copy returned an unexpected type')
+            }
+        }, action)
+        await writer.evaluate(async action => {
+            switch (action) {
+                case 'overwrite':
+                    await window.storage.write('a', 'replacement', {
+                        group: 'new',
+                    })
+                    break
+                case 'delete':
+                    await window.storage.delete('a')
+                    break
+                case 'invalidate':
+                    await window.storage.invalidate('group', action)
+                    break
+                case 'evict': {
+                    const result = await window.storage.write(
+                        'b',
+                        'replacement',
+                        { group: 'new' }
+                    )
+                    if (result.evicted.join() !== 'a')
+                        throw new Error('snapshot source was not evicted')
+                    break
+                }
+                case 'clear':
+                    await window.storage.clear()
+                    break
+            }
+        }, action)
+        assert.deepEqual(
+            await reader.evaluate(async () => ({
+                text: await window.blobCopy.data.text(),
+                group: window.blobCopy.meta.metadata.group,
+            })),
+            { text: `before-${action}`, group: action }
+        )
+    }
+    await reader.evaluate(() => window.storage.close())
+    await writer.evaluate(() => window.storage.destroy())
+    assert.equal(
+        await reader.evaluate(() => window.blobCopy.data.text()),
+        'before-clear'
+    )
+    console.log(
+        'Blob-copy E2E OK: snapshots survive cross-tab overwrite/delete/invalidate/LRU/clear/destroy'
+    )
 }

@@ -54,8 +54,12 @@ if (result) {
 await storage.invalidate('group', 'batch-1')
 ```
 
-`createOpfsRecordStore()` returns the storage instance immediately. Initialization
-runs in the background; operations wait for it automatically. Errors opening
+`createOpfsRecordStore()` validates options synchronously, before creating a
+Worker or starting an initialization timer. Invalid options throw
+`OpfsRecordStoreError` directly from the factory.
+
+For valid options, the factory returns the storage instance immediately.
+Initialization runs in the background; operations wait for it automatically. Errors opening
 the storage reject operation promises, including calls made after initialization
 has already failed. Creating the Worker itself can still throw synchronously
 with `WORKER_ERROR`.
@@ -76,7 +80,7 @@ if (meta) {
 }
 ```
 
-Or let the client allocate one:
+Or let the worker allocate one:
 
 ```ts
 const result = await storage.read('record-1', 'sharedarraybuffer')
@@ -112,8 +116,22 @@ await storage.write(id, blob, metadata)
 await storage.write(id, file, metadata)
 
 const blobResult = await storage.read(id, 'blob')
+const copyResult = await storage.read(id, 'blob-copy')
 const fileResult = await storage.read(id, 'file')
 ```
+
+`'blob'` and `'file'` return file-backed objects without reading the whole file
+into a JS buffer. They can become unreadable if the record is replaced, deleted,
+invalidated, evicted by LRU, or removed by `clear()`/`destroy()`, including from
+another tab. Wrapping a file-backed Blob in `new Blob([blob])` does not guarantee
+an independent copy.
+
+Use `'blob-copy'` when the result must outlive changes to storage. It reads all
+bytes and creates an independent Blob inside the namespace lock, before `read()`
+resolves. The copy has no MIME type, like `'blob'`. This allocates a full-size
+ArrayBuffer in the worker and creates a Blob from it, increasing peak memory;
+physical copying and Blob storage are browser-dependent. Input Blob/File writes
+remain streamed.
 
 The library does not persist `File.name`, `File.type` or `File.lastModified`
 automatically. Put them in your own metadata if you need them:
@@ -165,7 +183,9 @@ Buffer paths avoid full-file copies where the platform allows it:
 - `read(id, targetSharedArrayBuffer)` reads directly into the supplied SAB. This is the lowest-allocation read path.
 - `read(id, 'arraybuffer')` allocates one `ArrayBuffer` in the worker and transfers it to the page; it is not copied again.
 - `read(id, 'sharedarraybuffer')` allocates one SAB in the worker and shares it with the page.
-- `read(id, 'blob')` and `read(id, 'file')` return a browser-backed `Blob`/`File`; bytes are not copied into a JS buffer.
+- `read(id, 'blob')` and `read(id, 'file')` return file-backed objects; bytes are not copied into a JS buffer, but removing the source file can make the result unreadable.
+- `read(id, 'blob-copy')` returns an independent Blob, using a full-size ArrayBuffer plus Blob creation in the worker.
+- ArrayBuffer and SharedArrayBuffer read results already contain the bytes when `read()` resolves and do not depend on the OPFS file. Changing a returned buffer does not update storage; call `write()` to persist changes. Do not access a supplied SAB target concurrently with an unfinished read.
 - OPFS I/O uses 8 MiB views/chunks. `read(id, 'text')` necessarily allocates a byte buffer plus the decoded string.
 
 ## API
@@ -186,6 +206,7 @@ class OpfsRecordStore<M extends JsonObject> {
   read(id: string, target: 'arraybuffer'): Promise<ReadResult<M, ArrayBuffer> | null>
   read(id: string, target: 'sharedarraybuffer'): Promise<ReadResult<M, SharedArrayBuffer> | null>
   read(id: string, target: 'blob'): Promise<ReadResult<M, Blob> | null>
+  read(id: string, target: 'blob-copy'): Promise<ReadResult<M, Blob> | null>
   read(id: string, target: 'file'): Promise<ReadResult<M, File> | null>
   read(id: string, target: 'text'): Promise<ReadResult<M, string> | null>
   read(id: string, target: SharedArrayBuffer): Promise<ReadResult<M, SharedArrayBuffer> | null>
@@ -309,7 +330,7 @@ contract; `message` is an optional human-readable description and may be empty.
 | `EXTENSION_ERROR` | An extension threw a non-`OpfsRecordStoreError`. |
 | `QUOTA_EXCEEDED` | OPFS or IndexedDB reported `QuotaExceededError`. |
 | `PERMISSION_DENIED` | Storage access was denied (`NotAllowedError` or `SecurityError`). |
-| `STORAGE_IN_USE` | Another client holds the namespace during `destroy()`, or IndexedDB deletion is blocked. |
+| `STORAGE_IN_USE` | Another library client holds the namespace; `destroy()` refuses before starting deletion. |
 | `STORAGE_LOCKED` | An OPFS file is locked by another sync access handle. |
 | `FILE_MISSING` | Metadata exists but its OPFS file is missing. Metadata is not deleted. |
 | `FILE_CORRUPTED` | File size or contents do not match metadata. Metadata is not deleted. |
@@ -364,6 +385,12 @@ namespace, `destroy()` rejects with `STORAGE_IN_USE` and deletes nothing. New
 clients cannot connect between that check and deletion because both
 initialization and `destroy()` run under the namespace lock. Old versions and
 schemas are not removed; there is no built-in cleanup for them yet.
+
+If a connection opened directly through IndexedDB blocks an already-started
+deletion, `destroy()` waits for it to close while holding the namespace lock.
+There is no timeout: rejecting a Promise would not cancel the browser's deletion
+request. An actual error after deletion starts rejects `destroy()` and closes
+the instance, since IndexedDB and OPFS may already be partially deleted.
 
 `read()` returns `null` when the record has no metadata. File access errors,
 unavailable SharedArrayBuffer and invalid targets reject the request without
@@ -520,7 +547,7 @@ extension in headless Chrome. It also packs the library, installs it into a
 temporary Vite app, checks its TypeScript declarations and tests default and
 custom dedicated workers after an application build deployed under a nested
 base path. Three-tab tests cover concurrent reads/writes, metadata consistency,
-shared LRU, configuration conflicts, SAB targets, `destroy()` and its
+shared LRU, configuration conflicts, SAB targets, independent Blob copies, `destroy()` and its
 `STORAGE_IN_USE` guard, closing tabs and reopening clients.
 
 Architecture decisions and AI workflow notes live in `docs/`.
