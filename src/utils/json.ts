@@ -1,10 +1,10 @@
 import { OpfsRecordStoreError } from '../errors.js'
-import type { JsonObject, JsonValue } from '../types.js'
+import type { JsonObject, JsonPrimitive, JsonValue } from '../types.js'
 
-function assertJsonValue(
+function assertJsonPrimitive(
     value: unknown,
     path: string
-): asserts value is JsonValue {
+): asserts value is JsonPrimitive {
     if (value === null) return
 
     const type = typeof value
@@ -21,34 +21,24 @@ function assertJsonValue(
         return
     }
 
-    if (Array.isArray(value)) {
-        value.forEach((item, index) => {
-            assertJsonValue(item, `${path}[${index}]`)
-        })
-        return
-    }
-
-    if (type === 'object') {
-        const prototype = Object.getPrototypeOf(value)
-        if (prototype !== Object.prototype && prototype !== null) {
-            throw new OpfsRecordStoreError(
-                'INVALID_METADATA',
-                `Metadata value at ${path} must be a plain JSON object`
-            )
-        }
-
-        for (const [key, item] of Object.entries(
-            value as Record<string, unknown>
-        )) {
-            assertJsonValue(item, `${path}.${key}`)
-        }
-        return
-    }
-
     throw new OpfsRecordStoreError(
         'INVALID_METADATA',
-        `Metadata value at ${path} is not JSON-serializable`
+        `Metadata value at ${path} must be a primitive or an array of primitives`
     )
+}
+
+function assertJsonValue(
+    value: unknown,
+    path: string
+): asserts value is JsonValue {
+    if (Array.isArray(value)) {
+        for (let index = 0; index < value.length; index++) {
+            assertJsonPrimitive(value[index], `${path}[${index}]`)
+        }
+        return
+    }
+
+    assertJsonPrimitive(value, path)
 }
 
 export function isJsonObject(value: unknown): value is JsonObject {
@@ -68,7 +58,9 @@ export function cloneJsonObject<M extends JsonObject>(value: M): M {
         )
     }
 
-    assertJsonValue(value, 'metadata')
+    for (const [key, item] of Object.entries(value)) {
+        assertJsonValue(item, `metadata.${key}`)
+    }
 
     return JSON.parse(JSON.stringify(value)) as M
 }

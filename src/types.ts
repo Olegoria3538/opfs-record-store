@@ -1,11 +1,10 @@
 /** JSON-safe primitive value. */
 export type JsonPrimitive = string | number | boolean | null
 
-/** Any JSON-safe value. */
-export type JsonValue =
-    JsonPrimitive | JsonValue[] | { [key: string]: JsonValue }
+/** A primitive or an array of primitives; nested values are not allowed. */
+export type JsonValue = JsonPrimitive | JsonPrimitive[]
 
-/** JSON-safe metadata object. */
+/** Flat JSON metadata object. */
 export type JsonObject = { [key: string]: JsonValue }
 
 /** Raw buffer types accepted by the store. */

@@ -380,12 +380,12 @@ describe('StorageCore', () => {
         })
     })
 
-    it('rejects non-primitive values in indexed fields', async () => {
+    it('rejects arrays in indexed fields', async () => {
         const { core } = await createCore()
 
         await expect(
             core.write('a', bytes(1), {
-                dataImageId: { nested: true } as never,
+                dataImageId: ['x'] as never,
             })
         ).rejects.toMatchObject({
             code: 'UNSUPPORTED_INDEX_VALUE',
@@ -394,6 +394,42 @@ describe('StorageCore', () => {
         await expect(core.stats()).resolves.toMatchObject({
             count: 0,
             bytes: 0,
+        })
+    })
+
+    it('stores flat metadata with arrays of primitives', async () => {
+        const { core } = await createCore()
+        const metadata = {
+            dataImageId: 'a',
+            tags: ['x', 'y'],
+            values: [1, true, null],
+        }
+
+        await core.write('a', bytes(1), metadata as never)
+
+        const result = await core.read('a', 'arraybuffer')
+        expect(result!.meta.metadata).toEqual(metadata)
+    })
+
+    it('rejects nested metadata values', async () => {
+        const { core } = await createCore()
+
+        await expect(
+            core.write('a', bytes(1), {
+                dataImageId: 'a',
+                nested: { value: 1 },
+            } as never)
+        ).rejects.toMatchObject({
+            code: 'INVALID_METADATA',
+        })
+
+        await expect(
+            core.write('b', bytes(1), {
+                dataImageId: 'b',
+                nested: [[1]],
+            } as never)
+        ).rejects.toMatchObject({
+            code: 'INVALID_METADATA',
         })
     })
 

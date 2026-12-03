@@ -1,13 +1,13 @@
 # opfs-record-store
 
-Namespace-scoped OPFS record storage with JSON metadata, indexed invalidation and LRU eviction.
+Namespace-scoped OPFS record storage with flat JSON metadata, indexed invalidation and LRU eviction.
 
 Status: `0.1.0` — experimental. The API is intentionally small and may still change.
 
 ## Features
 
 - Stores `ArrayBuffer`, `SharedArrayBuffer`, `Blob`, `File` and `string` values in OPFS.
-- Stores arbitrary JSON metadata next to each file.
+- Stores flat JSON metadata next to each file: primitives or arrays of primitives.
 - `invalidate(field, value)` over declared metadata indexes.
 - Optional LRU eviction with `maxFiles`.
 - Coordinates tabs of the same namespace with Web Locks.
@@ -218,6 +218,18 @@ type WriteSource =
   | File
   | string
 ```
+
+`JsonObject` metadata:
+
+```ts
+type JsonPrimitive = string | number | boolean | null
+type JsonValue = JsonPrimitive | JsonPrimitive[]
+type JsonObject = { [key: string]: JsonValue }
+```
+
+Metadata is flat: top-level values may be primitives or arrays of primitives.
+Nested objects and nested arrays are rejected with `INVALID_METADATA`.
+Indexed fields must be primitives; arrays cannot be indexed.
 
 `StoredMeta`:
 
@@ -461,6 +473,7 @@ If you do not pass `workerFactory`, the default worker is used and has no extens
 
 - `Blob`/`File` input is streamed into OPFS, but there is no public API for arbitrary `ReadableStream` sources yet.
 - `read('text')` always decodes as UTF-8.
+- Metadata is flat: top-level primitives or arrays of primitives. Nested objects/arrays are rejected.
 - Metadata indexes support only top-level `string | number | boolean | null` values.
 - `id` must encode to at most 200 characters so the OPFS file name fits; otherwise `write` rejects with `INVALID_ID`.
 - No automatic schema migration. `storageVersion` and `SCHEMA_VERSION` changes create new databases.
