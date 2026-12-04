@@ -16,8 +16,8 @@ Browsers provide two useful but incomplete primitives:
   binary payloads.
 
 Apps that need to cache files need both: bytes on disk and searchable metadata.
-The library keeps bytes in OPFS, metadata in IndexedDB, coordinates access
-through one dedicated worker per tab and uses a Web Lock for concurrency safety.
+The library keeps bytes in OPFS, metadata in IndexedDB, and serializes operations
+on a namespace across tabs with Web Locks through one dedicated worker per tab.
 
 ## Install
 
