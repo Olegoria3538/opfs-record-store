@@ -5,6 +5,8 @@ indexed invalidation and LRU eviction.
 
 Status: `0.1.0` — experimental, API may change.
 
+[Русская версия](README.ru.md)
+
 ## Problem
 
 Browsers provide two useful but incomplete primitives:
