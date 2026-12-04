@@ -161,20 +161,41 @@ Extensions живут в бандле worker'а и доступны как ти�
 
 ```ts
 // storage.worker.ts
-import { createOpfsRecordStoreWorker } from 'opfs-record-store/worker'
+import {
+  createOpfsRecordStoreWorker,
+  type ExtensionContext,
+} from 'opfs-record-store/worker'
 
 export type Meta = { group: string }
 export type Ext = { firstByte(id: string): number | null }
 
 createOpfsRecordStoreWorker<Meta, Ext>({
   extensions: {
-    async firstByte(ctx, id) {
+    async firstByte(ctx: ExtensionContext<Meta>, id: string) {
+      const meta = await ctx.getMeta(id)
+      if (!meta) return null
+
       const bytes = await ctx.readAt(id, 0, 1)
-      return bytes ? new Uint8Array(bytes)[0] : null
+      if (!bytes) return null
+
+      await ctx.touch(id)
+      return new Uint8Array(bytes)[0]
     },
   },
 })
 ```
+
+`ctx` — это `ExtensionContext<Meta>`, первый аргумент каждого extension. Его
+создаёт библиотека внутри worker'а; клиент его не передаёт.
+
+- `ctx.namespace` — текущий namespace.
+- `ctx.getMeta(id)` — метаданные записи или `null`; LRU не обновляет.
+- `ctx.readAt(id, offset, length)` — байты диапазона или `null`, если записи,
+  файла или диапазона нет; LRU не обновляет.
+- `ctx.touch(id)` — явно обновить LRU; при `maxFiles: Infinity` ничего не делает.
+
+Все методы `ctx` выполняются в worker'е под тем же namespace lock, что и
+остальные операции. Это не дополнительные RPC-вызовы клиента.
 
 Подключите этот worker через `workerFactory`:
 
@@ -195,11 +216,6 @@ const storage = createOpfsRecordStore<Meta, Ext>({
 
 await storage.firstByte('record-1')
 ```
-
-`new URL(..., import.meta.url)` требует поддержки worker-бандлинга в сборщике
-(Vite, Webpack, Rollup и т.п.). Аргументы и результаты должны поддерживать
-structured clone. `ExtensionContext` даёт `namespace`, `getMeta()`, `readAt()` и
-`touch()`.
 
 ## Зачем Web Lock
 
