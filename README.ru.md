@@ -9,26 +9,16 @@
 
 ## Проблема
 
-Браузер даёт два полезных, но неполных примитива:
+Браузер даёт два полезных, но часто неполных примитива для ряда кейсов:
 
-- **OPFS** хорошо подходит для больших файлов, но не умеет метаданные, индексы и LRU.
+- **OPFS** хорошо подходит для больших файлов, но не имеет метаданные, индексы и LRU.
 - **IndexedDB** умеет индексы и транзакции, но плохо подходит для больших
   бинарных данных.
 
-Приложениям, которые кэшируют снапшоты, изображения или экспортированные файлы,
+Приложениям, которым нужно кэшировать файлы,
 нужно и то, и другое: байты на диске и метаданные для поиска. Библиотека хранит
 байты в OPFS, метаданные — в IndexedDB, а доступ координирует через один
-dedicated worker на вкладку и Web Lock на namespace.
-
-## Что даёт
-
-- `ArrayBuffer`, `SharedArrayBuffer`, `Blob`, `File` и `string`.
-- Плоские JSON-метаданные с `invalidate(field, value)` по индексам.
-- Опциональное LRU-вытеснение через `maxFiles`.
-- Zero-copy чтение и запись `SharedArrayBuffer`.
-- Восстановление после падений и прерванных записей.
-- Координация вкладок через Web Locks.
-- Без runtime-зависимостей.
+dedicated worker на вкладку и использует Web Lock для защиты от конкурентности.
 
 ## Установка
 
@@ -69,11 +59,6 @@ await storage.invalidate('group', 'batch-1')
 await storage.close()
 ```
 
-Опции валидируются синхронно. При валидных опциях фабрика сразу возвращает
-хранилище; инициализация идёт в worker, а вызовы ждут готовности. Ошибка
-инициализации отклоняет текущие и последующие операции. Создание worker может
-синхронно выбросить `WORKER_ERROR`.
-
 ## API
 
 ```ts
@@ -84,70 +69,67 @@ createOpfsRecordStore<M extends JsonObject, Ext = {}>(
 
 | Метод | Назначение |
 | --- | --- |
-| `write(id, source, metadata, { transfer? })` | Записать или заменить запись. Возвращает метаданные и вытесненные id. |
-| `read(id, target)` | Прочитать байты или метаданные; `null`, если записи нет. |
+| `write(id, source, metadata, { transfer? })` | Записать или заменить запись. |
+| `read(id, target)` | Прочитать байты или метаданные; вернёт `null`, если записи нет. |
 | `getMeta(id)` | Вернуть метаданные без обновления LRU. |
 | `has(id)` | Проверить только наличие метаданных. |
-| `delete(id)` | Удалить метаданные и файл; `false`, если записи нет. |
-| `invalidate(field, value)` | Удалить записи по индексированному полю. Возвращает id. |
-| `list()` | Список метаданных namespace. |
+| `delete(id)` | Удалить метаданные и файл; вернёт `false`, если записи нет. |
+| `invalidate(field, value)` | Удалить записи по индексированному полю. |
+| `list()` | Список метаданных. |
 | `stats()` | Вернуть `{ count, bytes, maxFiles }`. |
 | `prune()` | Вытеснить LRU-записи до `maxFiles`. |
 | `clear()` | Удалить записи, сохранив конфигурацию namespace. |
 | `destroy()` | Удалить текущую БД и директорию OPFS, затем закрыть хранилище. |
 | `close()` | Дождаться принятых операций и остановить worker. |
-| `call(method, ...args)` | Вызвать кастомный extension worker'а. |
 
-### Режимы чтения
+### `write()`
+
+```ts
+write(
+  id: string,
+  source: ArrayBuffer | SharedArrayBuffer | Blob | File | string,
+  metadata: M,
+  options?: { transfer?: boolean }
+): Promise<{ meta: StoredMeta<M>; evicted: string[] }>
+```
+
+`transfer: true` работает только с `ArrayBuffer`: буфер передаётся worker'у без
+копирования и отсоединяется у вызывающего. Metadata плоская, индексируемые поля —
+primitive. Возвращает закоммиченные метаданные и id вытесненных записей.
+
+### `read()`
 
 | Target | Результат |
 | --- | --- |
-| `'arraybuffer'` | Новый `ArrayBuffer`, переданный из worker. |
-| `'sharedarraybuffer'` | Новый `SharedArrayBuffer`, разделяемый со страницей. |
-| `'blob'` | `Blob`, привязанный к файлу; может стать нечитаемым при изменении записи. |
+| `'arraybuffer'` | Новый `ArrayBuffer`. |
+| `'sharedarraybuffer'` | Новый `SharedArrayBuffer`. |
+| `'blob'` | `Blob`, привязанный к файлу. |
 | `'blob-copy'` | Независимый `Blob`; читает весь файл в память. |
-| `'file'` | `File`, привязанный к файлу; может стать нечитаемым при изменении записи. |
-| `'text'` | Строка, декодированная как UTF-8. |
-| `SharedArrayBuffer` | Заполняет переданный SAB; минимальное число аллокаций. |
+| `'file'` | `File`, привязанный к файлу. |
+| `'text'` | Строка UTF-8. |
+| `SharedArrayBuffer` | Заполняет переданный буфер. |
 
-`'blob'` и `'file'` не копируют байты в JS, но замена, удаление, LRU-вытеснение,
-`invalidate()` или `clear()` могут сделать их нечитаемыми, в том числе из другой
-вкладки. Используйте `'blob-copy'`, если результат должен пережить изменения
-хранилища.
+`read()` возвращает `{ data, meta }` или `null`, если метаданных нет. `'blob'` и
+`'file'` могут стать нечитаемыми после изменения записи; `'blob-copy'` не зависит
+от OPFS-файла. При конечном `maxFiles` успешный `read()` обновляет LRU.
 
-### Типы
+## Web Lock
+
+OPFS блокирует только отдельный файл через `createSyncAccessHandle`. Но запись,
+удаление и инвалидация — это несколько шагов в OPFS и IndexedDB: файл, metadata,
+индексы и LRU. Recovery и `clear()` затрагивают весь namespace. Поэтому каждый
+worker выполняет все RPC под одним эксклюзивным локом:
 
 ```ts
-type JsonPrimitive = string | number | boolean | null
-type JsonValue = JsonPrimitive | JsonPrimitive[]
-type JsonObject = { [key: string]: JsonValue }
-
-type WriteSource =
-  | ArrayBuffer
-  | SharedArrayBuffer
-  | Blob
-  | File
-  | string
-
-type StoredMeta<M> = {
-  id: string
-  namespace: string
-  size: number
-  createdAt: number
-  updatedAt: number
-  lastAccessedAt: number
-  metadata: M
-}
-
-type ReadResult<M, T> = { data: T; meta: StoredMeta<M> }
+navigator.locks.request(`namespace:${dbName}`, { mode: 'exclusive' }, work)
 ```
 
-Метаданные плоские: значения верхнего уровня — primitive или массив primitive.
-Вложенные объекты и массивы отклоняются с `INVALID_METADATA`. Индексируемые поля
-должны быть primitive; массивы индексировать нельзя. `read('file')` использует id
-записи как имя; `File.name`, `File.type` и `File.lastModified` не сохраняются.
+Пока одна вкладка пишет 200 MB, другие вкладки этого namespace ждут. Без лока две
+вкладки могли бы одновременно писать один `id`, вытеснять записи, запускать
+recovery или оставить metadata без файла. Дополнительно worker держит shared-лок
+`client:<dbName>`; `destroy()` проверяет, что он единственный клиент.
 
-## Опции
+## Параметры
 
 | Опция | Описание |
 | --- | --- |
@@ -167,47 +149,6 @@ IDB:  opfs-record-store:<encoded-namespace>:v<encoded-storageVersion>:s<SCHEMA_V
 `maxFiles` и `indexedFields` сохраняются в конфигурации. Чтобы изменить их,
 используйте новый `storageVersion` или вызовите `destroy()` и откройте хранилище
 заново. `clear()` конфигурацию не сбрасывает.
-
-## Семантика
-
-- `write()` сначала коммитит запись, затем best-effort вытесняет LRU. Ошибка
-  вытеснения не отклоняет уже закоммиченную запись.
-- `prune()` выполняет вытеснение явно.
-- `read()` обновляет LRU только при конечном `maxFiles`.
-- `getMeta()`, `has()` и `list()` LRU не трогают.
-- При инициализации выполняется recovery: удаляются файлы-сироты и метаданные
-  без файла. Prune при этом не выполняется.
-- `read()` возвращает `null`, если метаданных нет.
-- Отсутствующий или повреждённый файл отклоняет чтение с `FILE_MISSING` или
-  `FILE_CORRUPTED`; метаданные не удаляются. `has()` и `getMeta()` проверяют
-  только метаданные.
-- `clear()` удаляет записи, но сохраняет конфигурацию namespace.
-- `destroy()` удаляет текущую БД и директорию OPFS, затем закрывает экземпляр.
-  Если namespace держит другой клиент библиотеки, возвращается `STORAGE_IN_USE`
-  до начала удаления. Внешнее соединение IndexedDB, блокирующее уже начатое
-  удаление, ожидается без таймаута. Если удаление падает после начала, экземпляр
-  закрывается, потому что хранилище может быть частично удалено.
-- Строки кодируются и декодируются как UTF-8.
-
-Все операции одного namespace сериализуются одним эксклюзивным Web Lock.
-Медленное чтение или запись 200 MB блокирует другие вкладки этого namespace.
-Каждый worker также держит shared-lock `client:<dbName>` для проверки `destroy()`.
-
-## Память
-
-- `write(id, sharedArrayBuffer)` разделяет SAB с worker; копирования нет.
-- `write(id, arrayBuffer, metadata, { transfer: true })` передаёт буфер.
-  Без `transfer` `postMessage` клонирует ArrayBuffer один раз.
-- `write(id, blobOrFile, metadata)` стримит данные чанками в OPFS.
-- `read(id, targetSharedArrayBuffer)` читает прямо в переданный SAB.
-- `read(id, 'arraybuffer')` выделяет один буфер в worker и передаёт его.
-- `read(id, 'sharedarraybuffer')` выделяет один SAB и разделяет его.
-- `read(id, 'blob' | 'file')` возвращает file-backed объекты без копирования байтов.
-- `read(id, 'blob-copy')` использует полноразмерный ArrayBuffer и создание Blob.
-- `read(id, 'text')` выделяет byte buffer и декодированную строку.
-- OPFS I/O использует 8 MiB views/chunks.
-- ArrayBuffer/SAB результаты содержат байты уже к моменту завершения `read()` и
-  не зависят от OPFS-файла. Их изменение не обновляет хранилище; нужен `write()`.
 
 ## Ошибки
 
@@ -233,9 +174,6 @@ QUOTA_EXCEEDED, PERMISSION_DENIED, STORAGE_IN_USE, STORAGE_LOCKED,
 FILE_MISSING, FILE_CORRUPTED, METADATA_CORRUPTED, CONFIG_MISMATCH,
 STORAGE_ERROR
 ```
-
-`STORAGE_ERROR` — запасной код. Ориентируйтесь на `error.code`, а не на
-`message`.
 
 ## Кастомные методы worker
 
@@ -266,37 +204,3 @@ createOpfsRecordStoreWorker<{ group: string }, Ext>({
 Нужны защищённый контекст, dedicated Worker, Web Locks, IndexedDB и OPFS
 (`createSyncAccessHandle`, `getFile`). Для `SharedArrayBuffer` нужны COOP/COEP
 заголовки.
-
-Проверено в Chromium, Firefox и Playwright WebKit, включая multi-tab и
-`destroy()`. Playwright WebKit — не Safari; реальный Safari/iOS не проверялся.
-
-## Ограничения
-
-- Нет транзакций между записями и запросов, кроме `invalidate()`.
-- Нет управления квотой; ошибки браузера приходят как `QUOTA_EXCEEDED`.
-- Нет автоматических миграций и очистки старых версий.
-- Метаданные плоские: без вложенных объектов и массивов.
-- `id` должен кодироваться не длиннее 200 символов (`INVALID_ID`).
-- Замороженная вкладка, держащая namespace lock, блокирует другие вкладки.
-- `close()` ждёт принятые операции и не имеет таймаута.
-
-## Разработка
-
-Нужен Node.js 20.19+ или 22.12+.
-
-```sh
-npm install
-npm run typecheck
-npm test
-npm run build
-npm run e2e
-```
-
-Docker запускает полный набор тестов без установки зависимостей на хост:
-
-```sh
-docker compose build
-docker compose run --rm test
-# или
-npm run docker:test
-```
