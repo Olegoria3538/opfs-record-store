@@ -62,10 +62,17 @@ await storage.close()
 ## API
 
 ```ts
-createOpfsRecordStore<M extends JsonObject, Ext = {}>(
-  options: OpfsRecordStoreOptions<M>
-): RecordStoreWithExt<M, Ext>
+createOpfsRecordStore<
+  M extends JsonObject,
+  Ext = {},
+  K extends keyof M & string = keyof M & string
+>(options: OpfsRecordStoreOptions<M, K>): RecordStoreWithExt<M, Ext, K>
+
+createOpfsRecordStore<M, Ext>()(options) // выводит K для invalidate()
 ```
+
+Используйте curried-форму или передайте `K` явно, чтобы `invalidate()` предлагал
+только поля из `indexedFields`. Форма `<M>(options)` оставляет `keyof M`.
 
 | Метод | Назначение |
 | --- | --- |

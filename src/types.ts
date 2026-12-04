@@ -64,7 +64,10 @@ export type ReadOptions = {
 }
 
 /** Options accepted by `createOpfsRecordStore()`. */
-export type OpfsRecordStoreOptions<M extends JsonObject> = {
+export type OpfsRecordStoreOptions<
+    M extends JsonObject,
+    K extends keyof M & string = keyof M & string,
+> = {
     /** Logical storage namespace. */
     namespace: string
     /**
@@ -76,7 +79,7 @@ export type OpfsRecordStoreOptions<M extends JsonObject> = {
      * Metadata fields that are indexed for invalidate(name, value).
      * Only top-level primitive values are supported.
      */
-    indexedFields: readonly (keyof M & string)[]
+    indexedFields: readonly K[]
     /**
      * Maximum number of files in the namespace. Defaults to Infinity.
      */

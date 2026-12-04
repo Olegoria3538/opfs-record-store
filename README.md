@@ -61,10 +61,17 @@ await storage.close()
 ## API
 
 ```ts
-createOpfsRecordStore<M extends JsonObject, Ext = {}>(
-  options: OpfsRecordStoreOptions<M>
-): RecordStoreWithExt<M, Ext>
+createOpfsRecordStore<
+  M extends JsonObject,
+  Ext = {},
+  K extends keyof M & string = keyof M & string
+>(options: OpfsRecordStoreOptions<M, K>): RecordStoreWithExt<M, Ext, K>
+
+createOpfsRecordStore<M, Ext>()(options) // infers K for invalidate()
 ```
+
+Use the curried form, or pass `K` explicitly, to limit `invalidate()` to
+configured indexed fields. The direct `<M>(options)` form keeps `keyof M`.
 
 | Method | Purpose |
 | --- | --- |

@@ -31,11 +31,17 @@ export type RemoteExt<Ext> = {
 }
 
 /** Store with typed extension methods attached. */
-export type RecordStoreWithExt<M extends JsonObject, Ext> = OpfsRecordStore<M> &
-    RemoteExt<Ext>
+export type RecordStoreWithExt<
+    M extends JsonObject,
+    Ext,
+    K extends keyof M & string = keyof M & string,
+> = OpfsRecordStore<M, K> & RemoteExt<Ext>
 
 /** Namespace-scoped OPFS record store. */
-export class OpfsRecordStore<M extends JsonObject> {
+export class OpfsRecordStore<
+    M extends JsonObject,
+    K extends keyof M & string = keyof M & string,
+> {
     private readonly worker: Worker
     private readonly pending = new Map<number, PendingRequest>()
     private pendingCount = 0
@@ -49,7 +55,7 @@ export class OpfsRecordStore<M extends JsonObject> {
     private rejectInit!: (error: Error) => void
     private initTimer: ReturnType<typeof setTimeout> | null = null
 
-    private constructor(options: OpfsRecordStoreOptions<M>) {
+    private constructor(options: OpfsRecordStoreOptions<M, K>) {
         const initOptions = normalizeOptions(options)
         let worker: Worker
 
@@ -125,10 +131,12 @@ export class OpfsRecordStore<M extends JsonObject> {
     }
 
     /** Create a store and attach its typed extensions; invalid options throw synchronously. */
-    static create<M extends JsonObject, Ext = {}>(
-        options: OpfsRecordStoreOptions<M>
-    ): RecordStoreWithExt<M, Ext> {
-        return attachExtensions<M, Ext>(new OpfsRecordStore<M>(options))
+    static create<
+        M extends JsonObject,
+        Ext = {},
+        K extends keyof M & string = keyof M & string,
+    >(options: OpfsRecordStoreOptions<M, K>): RecordStoreWithExt<M, Ext, K> {
+        return attachExtensions<M, Ext, K>(new OpfsRecordStore<M, K>(options))
     }
 
     /**
@@ -238,10 +246,7 @@ export class OpfsRecordStore<M extends JsonObject> {
     }
 
     /** Delete records whose indexed field equals the value. */
-    async invalidate<K extends keyof M & string>(
-        name: K,
-        value: M[K]
-    ): Promise<string[]> {
+    async invalidate<F extends K>(name: F, value: M[F]): Promise<string[]> {
         return this.request<string[]>('invalidate', [name, value])
     }
 
@@ -533,15 +538,33 @@ export class OpfsRecordStore<M extends JsonObject> {
  * Create a store synchronously; operations await initialization.
  * @throws {OpfsRecordStoreError} When options are invalid, or `WORKER_ERROR` when the worker cannot be created.
  */
+export function createOpfsRecordStore<
+    M extends JsonObject,
+    Ext = {},
+    K extends keyof M & string = keyof M & string,
+>(options: OpfsRecordStoreOptions<M, K>): RecordStoreWithExt<M, Ext, K>
+export function createOpfsRecordStore<M extends JsonObject, Ext = {}>(): <
+    K extends keyof M & string,
+>(
+    options: OpfsRecordStoreOptions<M, K>
+) => RecordStoreWithExt<M, Ext, K>
 export function createOpfsRecordStore<M extends JsonObject, Ext = {}>(
-    options: OpfsRecordStoreOptions<M>
-): RecordStoreWithExt<M, Ext> {
-    return OpfsRecordStore.create<M, Ext>(options)
+    options?: OpfsRecordStoreOptions<M, any>
+):
+    | RecordStoreWithExt<M, Ext, any>
+    | ((
+          options: OpfsRecordStoreOptions<M, any>
+      ) => RecordStoreWithExt<M, Ext, any>) {
+    if (options) return OpfsRecordStore.create<M, Ext, any>(options)
+
+    return options => OpfsRecordStore.create<M, Ext, any>(options)
 }
 
-function attachExtensions<M extends JsonObject, Ext>(
-    storage: OpfsRecordStore<M>
-): RecordStoreWithExt<M, Ext> {
+function attachExtensions<
+    M extends JsonObject,
+    Ext,
+    K extends keyof M & string = keyof M & string,
+>(storage: OpfsRecordStore<M, K>): RecordStoreWithExt<M, Ext, K> {
     return new Proxy(storage, {
         get(target, property, receiver) {
             if (property === 'then') return undefined
@@ -554,7 +577,7 @@ function attachExtensions<M extends JsonObject, Ext>(
 
             return (...args: unknown[]) => target.call(property, ...args)
         },
-    }) as RecordStoreWithExt<M, Ext>
+    }) as RecordStoreWithExt<M, Ext, K>
 }
 
 function createDefaultWorker(): Worker {
