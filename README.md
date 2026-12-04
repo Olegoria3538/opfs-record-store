@@ -55,9 +55,11 @@ await storage.invalidate('group', 'batch-1')
 await storage.close()
 ```
 
-`createOpfsRecordStore()` returns immediately. Initialization and operations run
-in the worker; calls wait for readiness automatically. A failed initialization
-rejects the current and later operations.
+`createOpfsRecordStore()` validates options synchronously: invalid options throw
+`OpfsRecordStoreError` directly. For valid options it returns immediately;
+initialization runs in the worker and calls wait for readiness automatically.
+Initialization failures reject the current and later operations. Worker creation
+can also throw synchronously with `WORKER_ERROR`.
 
 ## API
 
@@ -77,6 +79,7 @@ class OpfsRecordStore<M extends JsonObject> {
   read(id: string, target: 'arraybuffer'): Promise<ReadResult<M, ArrayBuffer> | null>
   read(id: string, target: 'sharedarraybuffer'): Promise<ReadResult<M, SharedArrayBuffer> | null>
   read(id: string, target: 'blob'): Promise<ReadResult<M, Blob> | null>
+  read(id: string, target: 'blob-copy'): Promise<ReadResult<M, Blob> | null>
   read(id: string, target: 'file'): Promise<ReadResult<M, File> | null>
   read(id: string, target: 'text'): Promise<ReadResult<M, string> | null>
   read(id: string, target: SharedArrayBuffer): Promise<ReadResult<M, SharedArrayBuffer> | null>
@@ -111,6 +114,15 @@ type WriteSource =
   | File
   | string
 
+type ReadTarget =
+  | 'arraybuffer'
+  | 'sharedarraybuffer'
+  | 'blob'
+  | 'blob-copy'
+  | 'file'
+  | 'text'
+  | SharedArrayBuffer
+
 type StoredMeta<M> = {
   id: string
   namespace: string
@@ -126,6 +138,11 @@ type ReadResult<M, T> = { data: T; meta: StoredMeta<M> }
 
 Metadata is flat. Nested objects and nested arrays are rejected with
 `INVALID_METADATA`. Indexed fields must be primitives; arrays cannot be indexed.
+
+`read('blob')` and `read('file')` are file-backed: replacing, deleting, evicting,
+invalidating or clearing the record can make them unreadable, including changes
+from another tab. Use `read('blob-copy')` for an independent Blob. It reads the
+whole file into an ArrayBuffer inside the namespace lock, increasing peak memory.
 
 ## Options
 
@@ -162,8 +179,11 @@ IDB:  opfs-record-store:<encoded-namespace>:v<encoded-storageVersion>:s<SCHEMA_V
   `File.lastModified` are not persisted; put them in metadata if needed.
 - `clear()` removes records but keeps the namespace config.
 - `destroy()` removes the current database and OPFS directory, then closes the
-  instance. It rejects with `STORAGE_IN_USE` while another tab is connected;
-  later calls reject with `CLOSED`.
+  instance. If another library client holds the namespace, it rejects with
+  `STORAGE_IN_USE` before deletion. An external IndexedDB connection blocking an
+  already-started deletion is waited for; there is no timeout. If deletion fails
+  after it starts, the instance closes because storage may be partial. Later
+  calls reject with `CLOSED`.
 - Strings are encoded and decoded as UTF-8.
 
 All operations of one namespace are serialized by a single exclusive Web Lock.
@@ -179,7 +199,14 @@ also holds a shared `client:<dbName>` lock for `destroy()` checks.
 - `read(id, targetSharedArrayBuffer)` reads directly into the supplied SAB.
 - `read(id, 'arraybuffer')` allocates one buffer in the worker and transfers it.
 - `read(id, 'sharedarraybuffer')` allocates one SAB and shares it.
-- `read(id, 'blob' | 'file')` returns a browser-backed Blob/File.
+- `read(id, 'blob' | 'file')` returns file-backed objects, with the lifetime
+  caveat above; no bytes are copied into a JS buffer.
+- `read(id, 'blob-copy')` returns an independent Blob using a full-size
+  ArrayBuffer plus Blob creation in the worker.
+- ArrayBuffer and SharedArrayBuffer results contain the bytes when `read()`
+  resolves and do not depend on the OPFS file. Mutating them does not update
+  storage; call `write()` to persist changes. Do not access a supplied SAB
+  target while its `read()` is still running.
 - `read(id, 'text')` allocates a byte buffer and a decoded string.
 - OPFS I/O uses 8 MiB views/chunks.
 
