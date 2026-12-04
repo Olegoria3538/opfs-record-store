@@ -93,10 +93,6 @@ write(
 ): Promise<{ meta: StoredMeta<M>; evicted: string[] }>
 ```
 
-`transfer: true` работает только с `ArrayBuffer`: буфер передаётся worker'у без
-копирования и отсоединяется у вызывающего. Metadata плоская, индексируемые поля —
-primitive. Возвращает закоммиченные метаданные и id вытесненных записей.
-
 ### `read()`
 
 | Target | Результат |
@@ -111,23 +107,7 @@ primitive. Возвращает закоммиченные метаданные 
 
 `read()` возвращает `{ data, meta }` или `null`, если метаданных нет. `'blob'` и
 `'file'` могут стать нечитаемыми после изменения записи; `'blob-copy'` не зависит
-от OPFS-файла. При конечном `maxFiles` успешный `read()` обновляет LRU.
-
-## Web Lock
-
-OPFS блокирует только отдельный файл через `createSyncAccessHandle`. Но запись,
-удаление и инвалидация — это несколько шагов в OPFS и IndexedDB: файл, metadata,
-индексы и LRU. Recovery и `clear()` затрагивают весь namespace. Поэтому каждый
-worker выполняет все RPC под одним эксклюзивным локом:
-
-```ts
-navigator.locks.request(`namespace:${dbName}`, { mode: 'exclusive' }, work)
-```
-
-Пока одна вкладка пишет 200 MB, другие вкладки этого namespace ждут. Без лока две
-вкладки могли бы одновременно писать один `id`, вытеснять записи, запускать
-recovery или оставить metadata без файла. Дополнительно worker держит shared-лок
-`client:<dbName>`; `destroy()` проверяет, что он единственный клиент.
+от OPFS-файла.
 
 ## Параметры
 
@@ -183,9 +163,10 @@ Extensions живут в бандле worker'а и доступны как ти�
 // storage.worker.ts
 import { createOpfsRecordStoreWorker } from 'opfs-record-store/worker'
 
-type Ext = { firstByte(id: string): number | null }
+export type Meta = { group: string }
+export type Ext = { firstByte(id: string): number | null }
 
-createOpfsRecordStoreWorker<{ group: string }, Ext>({
+createOpfsRecordStoreWorker<Meta, Ext>({
   extensions: {
     async firstByte(ctx, id) {
       const bytes = await ctx.readAt(id, 0, 1)
@@ -195,9 +176,37 @@ createOpfsRecordStoreWorker<{ group: string }, Ext>({
 })
 ```
 
-Создайте worker из этой точки входа и передайте его через `workerFactory`.
-Аргументы и результаты должны поддерживать structured clone. `ExtensionContext`
-даёт `namespace`, `getMeta()`, `readAt()` и `touch()`.
+Подключите этот worker через `workerFactory`:
+
+```ts
+// storage.ts
+import { createOpfsRecordStore } from 'opfs-record-store'
+import type { Ext, Meta } from './storage.worker'
+
+const storage = createOpfsRecordStore<Meta, Ext>({
+  namespace: 'records',
+  storageVersion: 1,
+  indexedFields: ['group'],
+  workerFactory: () =>
+    new Worker(new URL('./storage.worker.ts', import.meta.url), {
+      type: 'module',
+    }),
+})
+
+await storage.firstByte('record-1')
+```
+
+`new URL(..., import.meta.url)` требует поддержки worker-бандлинга в сборщике
+(Vite, Webpack, Rollup и т.п.). Аргументы и результаты должны поддерживать
+structured clone. `ExtensionContext` даёт `namespace`, `getMeta()`, `readAt()` и
+`touch()`.
+
+## Зачем Web Lock
+
+Пока одна вкладка пишет файл, другие вкладки этого namespace ждут. Без лока две
+вкладки могли бы одновременно писать один `id`, вытеснять записи.
+
+
 
 ## Поддержка браузеров
 
