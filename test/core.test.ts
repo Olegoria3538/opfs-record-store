@@ -398,6 +398,32 @@ describe('StorageCore', () => {
         })
     })
 
+    it('invalidates only by the requested indexed field', async () => {
+        const { core } = await createCore({
+            indexedFields: ['dataImageId', 'tag'],
+        })
+
+        await core.write('a', bytes(1), {
+            dataImageId: 'x',
+            tag: 't1',
+        } as never)
+        await core.write('b', bytes(2), {
+            dataImageId: 'y',
+            tag: 'x',
+        } as never)
+        await core.write('c', bytes(3), {
+            dataImageId: 'x',
+            tag: 'x',
+        } as never)
+
+        await expect(core.invalidate('dataImageId', 'x')).resolves.toEqual(
+            expect.arrayContaining(['a', 'c'])
+        )
+        await expect(core.has('a')).resolves.toBe(false)
+        await expect(core.has('c')).resolves.toBe(false)
+        await expect(core.has('b')).resolves.toBe(true)
+    })
+
     it('rejects invalidation by a non-indexed field', async () => {
         const { core } = await createCore()
 
