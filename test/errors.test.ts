@@ -52,6 +52,15 @@ describe('storage error mapping', () => {
         })
     })
 
+    it('maps abort errors', () => {
+        expect(
+            toOpfsRecordStoreError(new DOMException('aborted', 'AbortError'))
+        ).toMatchObject({
+            code: 'ABORTED',
+            details: { name: 'AbortError' },
+        })
+    })
+
     it('maps permission and serialization failures', () => {
         expect(
             toOpfsRecordStoreError(

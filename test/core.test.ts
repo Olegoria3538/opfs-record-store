@@ -439,6 +439,38 @@ describe('StorageCore', () => {
         expect(result!.meta.metadata).toEqual(metadata)
     })
 
+    it('aborts a write before touching storage', async () => {
+        const { core, fileStore } = await createCore()
+        const controller = new AbortController()
+        controller.abort()
+
+        await expect(
+            core.write(
+                'a',
+                bytes(1),
+                { dataImageId: 'a' },
+                { signal: controller.signal }
+            )
+        ).rejects.toMatchObject({ code: 'ABORTED' })
+
+        await expect(core.stats()).resolves.toMatchObject({ count: 0 })
+        await expect(fileStore.list()).resolves.toEqual([])
+    })
+
+    it('aborts a read without deleting metadata', async () => {
+        const { core, fileStore } = await createCore()
+        await core.write('a', bytes(1), { dataImageId: 'a' })
+        const controller = new AbortController()
+        controller.abort()
+
+        await expect(
+            core.read('a', 'arraybuffer', controller.signal)
+        ).rejects.toMatchObject({ code: 'ABORTED' })
+
+        await expect(core.has('a')).resolves.toBe(true)
+        await expect(fileStore.list()).resolves.toEqual(['file-1.bin'])
+    })
+
     it('detaches metadata from the caller before file I/O', async () => {
         const { core } = await createCore()
         const metadata = {

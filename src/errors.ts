@@ -20,6 +20,7 @@ export type OpfsRecordStoreErrorCode =
     | 'SERIALIZATION_ERROR'
     // API lifecycle and extensions
     | 'CLOSED'
+    | 'ABORTED'
     | 'METHOD_NOT_FOUND'
     | 'DUPLICATE_METHOD'
     | 'EXTENSION_ERROR'
@@ -70,6 +71,7 @@ const DOM_EXCEPTION_CODES: Record<string, OpfsRecordStoreErrorCode> = {
     NotAllowedError: 'PERMISSION_DENIED',
     SecurityError: 'PERMISSION_DENIED',
     DataCloneError: 'SERIALIZATION_ERROR',
+    AbortError: 'ABORTED',
     VersionError: 'METADATA_CORRUPTED',
     ConstraintError: 'METADATA_CORRUPTED',
     DataError: 'METADATA_CORRUPTED',

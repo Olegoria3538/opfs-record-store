@@ -6,6 +6,7 @@ import {
     createStorageSession,
     type CreateOpfsRecordStoreWorkerOptions,
 } from './session.js'
+import type { WorkerRequest } from './protocol.js'
 export type {
     CreateOpfsRecordStoreWorkerOptions,
     ExtensionContext,
@@ -21,33 +22,57 @@ export function createOpfsRecordStoreWorker<
 >(options: CreateOpfsRecordStoreWorkerOptions<M, Ext> = {}): void {
     const scope = getWorkerScope()
     const handle = createStorageSession(options)
+    const controllers = new Map<number, AbortController>()
     let queue = Promise.resolve()
+
     scope.onmessage = event => {
+        const request = event.data as WorkerRequest
+
+        if (request.type === 'abort') {
+            controllers.get(request.requestId)?.abort()
+            return
+        }
+
+        if (request.type === 'call') {
+            controllers.set(request.requestId, new AbortController())
+        }
+
         queue = queue
             .then(async () => {
-                const response = await handle(event.data)
+                const controller =
+                    request.type === 'call'
+                        ? controllers.get(request.requestId)
+                        : undefined
+
                 try {
-                    scope.postMessage(
-                        response,
-                        response.type === 'response' && response.ok
-                            ? extractTransfer(response.value)
-                            : []
-                    )
-                } catch (error) {
-                    const request = event.data
-                    scope.postMessage(
-                        request.type === 'init'
-                            ? {
-                                  type: 'init-error',
-                                  error: serializeError(error),
-                              }
-                            : {
-                                  type: 'response',
-                                  requestId: request.requestId,
-                                  ok: false,
-                                  error: serializeError(error),
-                              }
-                    )
+                    const response = await handle(request, controller?.signal)
+
+                    try {
+                        scope.postMessage(
+                            response,
+                            response.type === 'response' && response.ok
+                                ? extractTransfer(response.value)
+                                : []
+                        )
+                    } catch (error) {
+                        scope.postMessage(
+                            request.type === 'init'
+                                ? {
+                                      type: 'init-error',
+                                      error: serializeError(error),
+                                  }
+                                : {
+                                      type: 'response',
+                                      requestId: request.requestId,
+                                      ok: false,
+                                      error: serializeError(error),
+                                  }
+                        )
+                    }
+                } finally {
+                    if (request.type === 'call') {
+                        controllers.delete(request.requestId)
+                    }
                 }
             })
             .catch(() => undefined)

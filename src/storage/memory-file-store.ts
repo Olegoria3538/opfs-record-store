@@ -1,26 +1,36 @@
 import { OpfsRecordStoreError } from '../errors.js'
 import type { StorageBuffer } from '../types.js'
+import { throwIfAborted } from '../utils/abort.js'
 import type { FileStore } from './file-store.js'
 
 /** In-memory file store used by tests. */
 export class MemoryFileStore implements FileStore {
     private readonly files = new Map<string, Uint8Array>()
 
-    async write(file: string, source: StorageBuffer): Promise<void> {
+    async write(
+        file: string,
+        source: StorageBuffer,
+        signal?: AbortSignal
+    ): Promise<void> {
+        throwIfAborted(signal)
         this.files.set(file, new Uint8Array(source).slice())
+        throwIfAborted(signal)
     }
 
     async writeStream(
         file: string,
         stream: ReadableStream<Uint8Array>,
-        size: number
+        size: number,
+        signal?: AbortSignal
     ): Promise<void> {
+        throwIfAborted(signal)
         const reader = stream.getReader()
         const chunks: Uint8Array[] = []
         let total = 0
 
         try {
             while (true) {
+                throwIfAborted(signal)
                 const { done, value } = await reader.read()
 
                 if (done) break
@@ -31,6 +41,8 @@ export class MemoryFileStore implements FileStore {
         } finally {
             reader.releaseLock()
         }
+
+        throwIfAborted(signal)
 
         if (total !== size) {
             throw new OpfsRecordStoreError('INVALID_BUFFER', undefined, {
@@ -53,8 +65,10 @@ export class MemoryFileStore implements FileStore {
     async read(
         file: string,
         target: ArrayBuffer | SharedArrayBuffer,
-        size: number
+        size: number,
+        signal?: AbortSignal
     ): Promise<void> {
+        throwIfAborted(signal)
         const source = this.files.get(file)
 
         if (!source) {
@@ -69,14 +83,17 @@ export class MemoryFileStore implements FileStore {
             })
         }
 
+        throwIfAborted(signal)
         new Uint8Array(target).set(source)
     }
 
     async readRange(
         file: string,
         offset: number,
-        length: number
+        length: number,
+        signal?: AbortSignal
     ): Promise<ArrayBuffer> {
+        throwIfAborted(signal)
         const source = this.files.get(file)
 
         if (!source) {
@@ -94,16 +111,19 @@ export class MemoryFileStore implements FileStore {
 
         const target = new Uint8Array(length)
         target.set(source.subarray(offset, offset + length))
+        throwIfAborted(signal)
         return target.buffer
     }
 
-    async readBlob(file: string): Promise<Blob> {
+    async readBlob(file: string, signal?: AbortSignal): Promise<Blob> {
+        throwIfAborted(signal)
         const source = this.files.get(file)
 
         if (!source) {
             throw new OpfsRecordStoreError('FILE_MISSING', undefined, { file })
         }
 
+        throwIfAborted(signal)
         return new Blob([source as unknown as BlobPart])
     }
 

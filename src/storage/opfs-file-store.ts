@@ -1,6 +1,7 @@
 import { STORAGE_NAME } from '../constants.js'
 import { OpfsRecordStoreError } from '../errors.js'
 import type { StorageBuffer } from '../types.js'
+import { throwIfAborted } from '../utils/abort.js'
 import { yieldToEventLoop } from '../utils/yield.js'
 import { encodeNamespace } from './namespace.js'
 import type { FileStore } from './file-store.js'
@@ -42,15 +43,22 @@ export class OpfsFileStore implements FileStore {
         this.schemaVersion = schemaVersion
     }
 
-    async write(file: string, source: StorageBuffer): Promise<void> {
+    async write(
+        file: string,
+        source: StorageBuffer,
+        signal?: AbortSignal
+    ): Promise<void> {
+        throwIfAborted(signal)
         const accessHandle = await this.createAccessHandle(file)
         const bytes = new Uint8Array(source)
         const size = bytes.byteLength
 
         try {
+            throwIfAborted(signal)
             accessHandle.truncate(0)
 
             for (let offset = 0; offset < size;) {
+                throwIfAborted(signal)
                 const length = Math.min(CHUNK_BYTES, size - offset)
                 writeFully(
                     accessHandle,
@@ -62,6 +70,7 @@ export class OpfsFileStore implements FileStore {
                 await yieldToEventLoop()
             }
 
+            throwIfAborted(signal)
             accessHandle.truncate(size)
             accessHandle.flush()
         } finally {
@@ -72,22 +81,28 @@ export class OpfsFileStore implements FileStore {
     async writeStream(
         file: string,
         stream: ReadableStream<Uint8Array>,
-        size: number
+        size: number,
+        signal?: AbortSignal
     ): Promise<void> {
+        throwIfAborted(signal)
         const accessHandle = await this.createAccessHandle(file)
         const reader = stream.getReader()
         let offset = 0
 
         try {
+            throwIfAborted(signal)
             accessHandle.truncate(0)
 
             while (true) {
+                throwIfAborted(signal)
                 const { done, value } = await reader.read()
                 if (done) break
                 writeFully(accessHandle, value, offset, file)
                 offset += value.byteLength
                 await yieldToEventLoop()
             }
+
+            throwIfAborted(signal)
 
             if (offset !== size) {
                 throw new OpfsRecordStoreError('INVALID_BUFFER', undefined, {
@@ -107,11 +122,14 @@ export class OpfsFileStore implements FileStore {
     async read(
         file: string,
         target: ArrayBuffer | SharedArrayBuffer,
-        size: number
+        size: number,
+        signal?: AbortSignal
     ): Promise<void> {
+        throwIfAborted(signal)
         const accessHandle = await this.createAccessHandle(file, false)
 
         try {
+            throwIfAborted(signal)
             const actual = accessHandle.getSize()
 
             if (actual !== size) {
@@ -125,11 +143,14 @@ export class OpfsFileStore implements FileStore {
             const view = new Uint8Array(target, 0, size)
 
             for (let offset = 0; offset < size;) {
+                throwIfAborted(signal)
                 const length = Math.min(CHUNK_BYTES, size - offset)
                 readFully(accessHandle, view, offset, length, offset, file)
                 offset += length
                 await yieldToEventLoop()
             }
+
+            throwIfAborted(signal)
         } finally {
             accessHandle.close()
         }
@@ -138,11 +159,14 @@ export class OpfsFileStore implements FileStore {
     async readRange(
         file: string,
         offset: number,
-        length: number
+        length: number,
+        signal?: AbortSignal
     ): Promise<ArrayBuffer> {
+        throwIfAborted(signal)
         const accessHandle = await this.createAccessHandle(file, false)
 
         try {
+            throwIfAborted(signal)
             if (
                 !Number.isSafeInteger(offset) ||
                 !Number.isSafeInteger(length) ||
@@ -160,17 +184,22 @@ export class OpfsFileStore implements FileStore {
 
             const target = new Uint8Array(length)
             readFully(accessHandle, target, 0, length, offset, file)
+            throwIfAborted(signal)
             return target.buffer
         } finally {
             accessHandle.close()
         }
     }
 
-    async readBlob(file: string): Promise<Blob> {
+    async readBlob(file: string, signal?: AbortSignal): Promise<Blob> {
+        throwIfAborted(signal)
+
         try {
             const directory = await this.getFilesDirectory()
             const fileHandle = await directory.getFileHandle(file)
-            return await fileHandle.getFile()
+            const blob = await fileHandle.getFile()
+            throwIfAborted(signal)
+            return blob
         } catch (error) {
             if (isNotFoundError(error)) {
                 throw new OpfsRecordStoreError(

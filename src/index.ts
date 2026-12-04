@@ -15,6 +15,7 @@ export type {
     JsonPrimitive,
     JsonValue,
     OpfsRecordStoreOptions,
+    ReadOptions,
     ReadResult,
     ReadTarget,
     StorageBuffer,

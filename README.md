@@ -68,8 +68,8 @@ createOpfsRecordStore<M extends JsonObject, Ext = {}>(
 
 | Method | Purpose |
 | --- | --- |
-| `write(id, source, metadata, { transfer? })` | Write or replace a record. |
-| `read(id, target)` | Read bytes or metadata; `null` when the record is absent. |
+| `write(id, source, metadata, { transfer?, signal? })` | Write or replace a record. |
+| `read(id, target, { signal? })` | Read bytes or metadata; `null` when the record is absent. |
 | `getMeta(id)` | Return metadata without touching LRU. |
 | `has(id)` | Check metadata existence only. |
 | `delete(id)` | Delete metadata and file; `false` when absent. |
@@ -88,9 +88,13 @@ write(
   id: string,
   source: ArrayBuffer | SharedArrayBuffer | Blob | File | string,
   metadata: M,
-  options?: { transfer?: boolean }
+  options?: { transfer?: boolean; signal?: AbortSignal }
 ): Promise<{ meta: StoredMeta<M>; evicted: string[] }>
 ```
+
+`write()` and `read()` accept an optional `AbortSignal`. Aborting rejects with
+`ABORTED` when the operation reaches its next checkpoint. Once a write has
+committed metadata, it is not rolled back.
 
 ### `read()`
 
@@ -145,7 +149,7 @@ SAB_UNAVAILABLE, LOCKS_UNAVAILABLE, OPFS_UNAVAILABLE, WORKER_ERROR,
 SERIALIZATION_ERROR
 
 Lifecycle/extensions:
-CLOSED, METHOD_NOT_FOUND, DUPLICATE_METHOD, EXTENSION_ERROR
+CLOSED, ABORTED, METHOD_NOT_FOUND, DUPLICATE_METHOD, EXTENSION_ERROR
 
 Storage:
 QUOTA_EXCEEDED, PERMISSION_DENIED, STORAGE_IN_USE, STORAGE_LOCKED,

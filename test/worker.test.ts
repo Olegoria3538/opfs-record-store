@@ -70,6 +70,75 @@ describe('storage worker queue', () => {
         ).resolves.toMatchObject({ ok: false, error: { code: 'CLOSED' } })
     })
 
+    it('aborts an in-flight write through the worker', async () => {
+        const fileStore = new MemoryFileStore()
+        const options = {
+            namespace: crypto.randomUUID(),
+            storageVersion: '1',
+            indexedFields: ['group'],
+            maxFiles: Infinity,
+        }
+        const core = await StorageCore.create<JsonObject>({
+            ...options,
+            fileStore,
+        })
+        cores.push(core)
+        vi.spyOn(StorageCore, 'create').mockResolvedValue(core)
+
+        const started = deferred<void>()
+        const release = deferred<void>()
+        const ready = deferred<void>()
+        const completed = deferred<void>()
+        const responses: WorkerResponse[] = []
+        const scope: WorkerScope = {
+            onmessage: null,
+            postMessage(message) {
+                responses.push(message)
+                if (message.type === 'ready') ready.resolve()
+                if (message.type === 'response' && message.requestId === 1) {
+                    completed.resolve()
+                }
+            },
+        }
+        vi.stubGlobal('self', scope)
+        createOpfsRecordStoreWorker()
+
+        const write = fileStore.write.bind(fileStore)
+        vi.spyOn(fileStore, 'write').mockImplementation(
+            async (file, source, signal) => {
+                started.resolve()
+                await release.promise
+                return write(file, source, signal)
+            }
+        )
+
+        const send = (data: WorkerRequest) =>
+            scope.onmessage!({ data } as MessageEvent<WorkerRequest>)
+
+        send({ type: 'init', options })
+        await ready.promise
+        send({
+            type: 'call',
+            requestId: 1,
+            method: 'write',
+            args: ['a', 'value', { group: 'x' }, {}],
+        })
+        await started.promise
+        send({ type: 'abort', requestId: 1 })
+        release.resolve()
+        await completed.promise
+
+        expect(responses.slice(1)).toMatchObject([
+            {
+                type: 'response',
+                requestId: 1,
+                ok: false,
+                error: { code: 'ABORTED' },
+            },
+        ])
+        await expect(fileStore.list()).resolves.toEqual([])
+    })
+
     it('serializes an extension, reads, mutations and close, and continues after errors', async () => {
         const core = await StorageCore.create<JsonObject>({
             namespace: crypto.randomUUID(),

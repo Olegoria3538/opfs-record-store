@@ -9,6 +9,7 @@ import type {
     WriteSource,
 } from '../types.js'
 import { buildDbName, normalizeOptions } from '../storage/options.js'
+import { throwIfAborted } from '../utils/abort.js'
 import {
     acquireClientLock,
     countClients,
@@ -19,7 +20,7 @@ import type {
     CloseRequest,
     DestroyRequest,
     InitRequest,
-    WorkerRequest,
+    SessionRequest,
     WorkerResponse,
 } from './protocol.js'
 
@@ -103,7 +104,7 @@ export function createStorageSession<
     Ext = {},
 >(
     options: CreateOpfsRecordStoreWorkerOptions<M, Ext> = {}
-): (request: WorkerRequest) => Promise<WorkerResponse> {
+): (request: SessionRequest, signal?: AbortSignal) => Promise<WorkerResponse> {
     const extensions = (options.extensions ?? {}) as ExtensionMap<M>
     const extensionNames = Object.keys(extensions)
 
@@ -121,12 +122,12 @@ export function createStorageSession<
     let releaseClient: (() => Promise<void>) | null = null
     let closed = false
 
-    return async request => {
+    return async (request: SessionRequest, signal?: AbortSignal) => {
         try {
             if (request.type === 'init') return await handleInit(request)
             if (request.type === 'close') return await handleClose(request)
             if (request.type === 'destroy') return await handleDestroy(request)
-            return await handleCall(request)
+            return await handleCall(request, signal)
         } catch (error) {
             return request.type === 'init'
                 ? { type: 'init-error', error: serializeError(error) }
@@ -175,15 +176,25 @@ export function createStorageSession<
         return { type: 'ready' }
     }
 
-    async function handleCall(request: CallRequest): Promise<WorkerResponse> {
+    async function handleCall(
+        request: CallRequest,
+        signal?: AbortSignal
+    ): Promise<WorkerResponse> {
         if (closed) {
             throw new OpfsRecordStoreError('CLOSED', 'Storage worker is closed')
         }
 
         const core = await getCore()
         const value = await withNamespaceLock(dbName, async () => {
+            throwIfAborted(signal)
+
             if (CORE_METHODS.has(request.method)) {
-                return callCoreMethod(core, request.method, request.args)
+                return callCoreMethod(
+                    core,
+                    request.method,
+                    request.args,
+                    signal
+                )
             }
 
             const handler = extensions[request.method]
@@ -305,18 +316,24 @@ export function createStorageSession<
 async function callCoreMethod<M extends JsonObject>(
     core: StorageCore<M>,
     method: string,
-    args: unknown[]
+    args: unknown[],
+    signal?: AbortSignal
 ): Promise<unknown> {
+    throwIfAborted(signal)
+
     switch (method) {
         case 'write':
             return core.write(
                 args[0] as string,
                 args[1] as WriteSource,
                 args[2] as M,
-                args[3] as WriteOptions | undefined
+                {
+                    ...(args[3] as WriteOptions | undefined),
+                    signal,
+                }
             )
         case 'read':
-            return core.read(args[0] as string, args[1] as ReadTarget)
+            return core.read(args[0] as string, args[1] as ReadTarget, signal)
         case 'getMeta':
             return core.getMeta(args[0] as string)
         case 'has':

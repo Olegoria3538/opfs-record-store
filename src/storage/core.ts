@@ -17,6 +17,7 @@ import {
     isArrayBuffer,
     isSharedArrayBuffer,
 } from '../utils/buffer.js'
+import { throwIfAborted } from '../utils/abort.js'
 import { assertRecordId, createFileId } from '../utils/id.js'
 import { assertFlatMetadata, assertIndexableMetadata } from '../utils/json.js'
 import { buildDbName, normalizeOptions } from './options.js'
@@ -124,6 +125,7 @@ export class StorageCore<M extends JsonObject> {
         options: WriteOptions = {}
     ): Promise<WriteResult<M>> {
         assertRecordId(id)
+        throwIfAborted(options.signal)
 
         if (options.transfer && !isArrayBuffer(source)) {
             throw new OpfsRecordStoreError(
@@ -142,14 +144,21 @@ export class StorageCore<M extends JsonObject> {
 
         try {
             if (normalized.kind === 'buffer') {
-                await this.fileStore.write(file, normalized.source)
+                await this.fileStore.write(
+                    file,
+                    normalized.source,
+                    options.signal
+                )
             } else {
                 await this.fileStore.writeStream(
                     file,
                     normalized.stream,
-                    normalized.size
+                    normalized.size,
+                    options.signal
                 )
             }
+
+            throwIfAborted(options.signal)
         } catch (error) {
             await this.fileStore.remove(file).catch(() => undefined)
             throw error
@@ -194,41 +203,57 @@ export class StorageCore<M extends JsonObject> {
     /** Read a record; null when metadata is absent. */
     async read(
         id: string,
-        target: 'arraybuffer'
+        target: 'arraybuffer',
+        signal?: AbortSignal
     ): Promise<ReadResult<M, ArrayBuffer> | null>
     async read(
         id: string,
-        target: 'sharedarraybuffer'
+        target: 'sharedarraybuffer',
+        signal?: AbortSignal
     ): Promise<ReadResult<M, SharedArrayBuffer> | null>
-    async read(id: string, target: 'blob'): Promise<ReadResult<M, Blob> | null>
     async read(
         id: string,
-        target: 'blob-copy'
+        target: 'blob',
+        signal?: AbortSignal
     ): Promise<ReadResult<M, Blob> | null>
-    async read(id: string, target: 'file'): Promise<ReadResult<M, File> | null>
     async read(
         id: string,
-        target: 'text'
+        target: 'blob-copy',
+        signal?: AbortSignal
+    ): Promise<ReadResult<M, Blob> | null>
+    async read(
+        id: string,
+        target: 'file',
+        signal?: AbortSignal
+    ): Promise<ReadResult<M, File> | null>
+    async read(
+        id: string,
+        target: 'text',
+        signal?: AbortSignal
     ): Promise<ReadResult<M, string> | null>
     async read(
         id: string,
-        target: SharedArrayBuffer
+        target: SharedArrayBuffer,
+        signal?: AbortSignal
     ): Promise<ReadResult<M, SharedArrayBuffer> | null>
     async read(
         id: string,
-        target: ReadTarget
+        target: ReadTarget,
+        signal?: AbortSignal
     ): Promise<ReadResult<
         M,
         ArrayBuffer | SharedArrayBuffer | Blob | File | string
     > | null>
     async read(
         id: string,
-        target: ReadTarget
+        target: ReadTarget,
+        signal?: AbortSignal
     ): Promise<ReadResult<
         M,
         ArrayBuffer | SharedArrayBuffer | Blob | File | string
     > | null> {
         assertRecordId(id)
+        throwIfAborted(signal)
 
         const record = await this.metaStore.getRecord(id)
 
@@ -239,7 +264,7 @@ export class StorageCore<M extends JsonObject> {
 
         try {
             if (target === 'blob' || target === 'file') {
-                const blob = await this.fileStore.readBlob(record.file)
+                const blob = await this.fileStore.readBlob(record.file, signal)
 
                 if (blob.size !== size) {
                     throw new OpfsRecordStoreError(
@@ -270,18 +295,18 @@ export class StorageCore<M extends JsonObject> {
                 }
             } else if (target === 'text') {
                 const buffer = new ArrayBuffer(size)
-                await this.fileStore.read(record.file, buffer, size)
+                await this.fileStore.read(record.file, buffer, size, signal)
                 data = new TextDecoder().decode(buffer)
             } else if (target === 'arraybuffer' || target === 'blob-copy') {
                 const buffer = new ArrayBuffer(size)
-                await this.fileStore.read(record.file, buffer, size)
+                await this.fileStore.read(record.file, buffer, size, signal)
                 // Materialize the bytes before the worker releases its namespace
                 // lock, so the returned Blob no longer depends on the OPFS file.
                 data = target === 'blob-copy' ? new Blob([buffer]) : buffer
             } else if (target === 'sharedarraybuffer') {
                 assertSharedArrayBufferAvailable()
                 const buffer = new SharedArrayBuffer(size)
-                await this.fileStore.read(record.file, buffer, size)
+                await this.fileStore.read(record.file, buffer, size, signal)
                 data = buffer
             } else if (isSharedArrayBuffer(target)) {
                 if (target.byteLength < size) {
@@ -291,7 +316,7 @@ export class StorageCore<M extends JsonObject> {
                         { required: size, actual: target.byteLength }
                     )
                 }
-                await this.fileStore.read(record.file, target, size)
+                await this.fileStore.read(record.file, target, size, signal)
                 data = target
             } else {
                 throw new OpfsRecordStoreError(
@@ -299,6 +324,8 @@ export class StorageCore<M extends JsonObject> {
                     'read target must be "arraybuffer", "sharedarraybuffer", "blob", "blob-copy", "file", "text" or a SharedArrayBuffer'
                 )
             }
+
+            throwIfAborted(signal)
         } catch (error) {
             if (
                 error instanceof OpfsRecordStoreError &&
@@ -320,6 +347,7 @@ export class StorageCore<M extends JsonObject> {
             throw error
         }
 
+        throwIfAborted(signal)
         let resultRecord: MetaRecord<M> = record
 
         if (Number.isFinite(this.maxFiles)) {

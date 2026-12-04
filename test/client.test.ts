@@ -93,6 +93,54 @@ describe('client close', () => {
     })
 })
 
+describe('client abort', () => {
+    it('rejects an already aborted operation without sending a call', async () => {
+        const { storage, messages } = createClient()
+        const controller = new AbortController()
+        controller.abort()
+
+        await expect(
+            storage.read('a', 'arraybuffer', {
+                signal: controller.signal,
+            })
+        ).rejects.toMatchObject({ code: 'ABORTED' })
+
+        expect(messages.map(message => message.type)).toEqual(['init'])
+    })
+
+    it('sends abort and rejects with the worker ABORTED response', async () => {
+        const { storage, worker, messages } = createClient()
+        const controller = new AbortController()
+        const read = storage.read('a', 'arraybuffer', {
+            signal: controller.signal,
+        })
+
+        await flushMicrotasks()
+        expect(messages.map(message => message.type)).toEqual(['init', 'call'])
+
+        controller.abort()
+        await flushMicrotasks()
+
+        const abort = messages.find(message => message.type === 'abort')!
+        expect(abort).toEqual({ type: 'abort', requestId: 1 })
+
+        worker.onmessage!({
+            data: {
+                type: 'response',
+                requestId: 1,
+                ok: false,
+                error: {
+                    name: 'OpfsRecordStoreError',
+                    code: 'ABORTED',
+                    message: 'aborted',
+                },
+            },
+        })
+
+        await expect(read).rejects.toMatchObject({ code: 'ABORTED' })
+    })
+})
+
 describe('client destroy', () => {
     it('terminates on a fatal destroy error and rejects future operations', async () => {
         const { storage, worker, messages } = createClient()

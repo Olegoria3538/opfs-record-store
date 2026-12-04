@@ -6,6 +6,7 @@ import {
 import type {
     JsonObject,
     OpfsRecordStoreOptions,
+    ReadOptions,
     ReadResult,
     ReadTarget,
     StoredMeta,
@@ -147,48 +148,64 @@ export class OpfsRecordStore<M extends JsonObject> {
             )
         }
 
+        const { signal, ...workerOptions } = options
         const transfer =
             options.transfer && isArrayBuffer(source) ? [source] : []
 
         return this.request<WriteResult<M>>(
             'write',
-            [id, source, metadata, options],
-            transfer
+            [id, source, metadata, workerOptions],
+            transfer,
+            signal
         )
     }
 
     /** Read as an ArrayBuffer; null when the record is absent. */
     async read(
         id: string,
-        target: 'arraybuffer'
+        target: 'arraybuffer',
+        options?: ReadOptions
     ): Promise<ReadResult<M, ArrayBuffer> | null>
     /** Read as a SharedArrayBuffer. */
     async read(
         id: string,
-        target: 'sharedarraybuffer'
+        target: 'sharedarraybuffer',
+        options?: ReadOptions
     ): Promise<ReadResult<M, SharedArrayBuffer> | null>
     /** Read a file-backed Blob; deleting/replacing/evicting the record may make it unreadable. */
-    async read(id: string, target: 'blob'): Promise<ReadResult<M, Blob> | null>
+    async read(
+        id: string,
+        target: 'blob',
+        options?: ReadOptions
+    ): Promise<ReadResult<M, Blob> | null>
     /** Read an independent Blob copy; fully reads the file into memory under the namespace lock. */
     async read(
         id: string,
-        target: 'blob-copy'
+        target: 'blob-copy',
+        options?: ReadOptions
     ): Promise<ReadResult<M, Blob> | null>
     /** Read a file-backed File; deleting/replacing/evicting the record may make it unreadable. */
-    async read(id: string, target: 'file'): Promise<ReadResult<M, File> | null>
+    async read(
+        id: string,
+        target: 'file',
+        options?: ReadOptions
+    ): Promise<ReadResult<M, File> | null>
     /** Read as UTF-8 text. */
     async read(
         id: string,
-        target: 'text'
+        target: 'text',
+        options?: ReadOptions
     ): Promise<ReadResult<M, string> | null>
     /** Read directly into a caller-supplied SharedArrayBuffer. */
     async read(
         id: string,
-        target: SharedArrayBuffer
+        target: SharedArrayBuffer,
+        options?: ReadOptions
     ): Promise<ReadResult<M, SharedArrayBuffer> | null>
     async read(
         id: string,
-        target: ReadTarget
+        target: ReadTarget,
+        options?: ReadOptions
     ): Promise<ReadResult<
         M,
         ArrayBuffer | SharedArrayBuffer | Blob | File | string
@@ -196,7 +213,7 @@ export class OpfsRecordStore<M extends JsonObject> {
         const result = await this.request<ReadResult<
             M,
             ArrayBuffer | SharedArrayBuffer | Blob | File | string
-        > | null>('read', [id, target])
+        > | null>('read', [id, target], [], options?.signal)
 
         if (result && isSharedArrayBuffer(target)) {
             return { data: target, meta: result.meta }
@@ -282,7 +299,8 @@ export class OpfsRecordStore<M extends JsonObject> {
     private request<T>(
         method: string,
         args: unknown[],
-        transfer: Transferable[] = []
+        transfer: Transferable[] = [],
+        signal?: AbortSignal
     ): Promise<T> {
         if (this.workerError) return Promise.reject(this.workerError)
 
@@ -297,38 +315,92 @@ export class OpfsRecordStore<M extends JsonObject> {
             )
         }
 
+        if (signal?.aborted) {
+            return Promise.reject(
+                new OpfsRecordStoreError('ABORTED', 'Operation aborted')
+            )
+        }
+
         return this.track(
-            this.ready.then(
-                () =>
-                    new Promise<T>((resolve, reject) => {
+            new Promise<T>((resolve, reject) => {
+                let settled = false
+                let requestId: number | null = null
+
+                const cleanup = () => {
+                    signal?.removeEventListener('abort', onAbort)
+                }
+
+                const finish = (settle: () => void) => {
+                    if (settled) return
+                    settled = true
+                    cleanup()
+                    settle()
+                }
+
+                const onAbort = () => {
+                    if (requestId === null) return
+                    if (!this.pending.has(requestId)) return
+
+                    try {
+                        this.worker.postMessage({
+                            type: 'abort',
+                            requestId,
+                        } satisfies WorkerRequest)
+                    } catch {
+                        // The worker error path rejects the pending request.
+                    }
+                }
+
+                signal?.addEventListener('abort', onAbort, { once: true })
+
+                this.ready.then(
+                    () => {
+                        if (settled) return
+
                         if (this.workerError) {
-                            reject(this.workerError)
+                            const error = this.workerError
+                            finish(() => reject(error))
                             return
                         }
 
-                        const requestId = ++this.nextRequestId
+                        if (signal?.aborted) {
+                            finish(() =>
+                                reject(
+                                    new OpfsRecordStoreError(
+                                        'ABORTED',
+                                        'Operation aborted'
+                                    )
+                                )
+                            )
+                            return
+                        }
 
-                        this.pending.set(requestId, {
-                            resolve: value => resolve(value as T),
-                            reject,
+                        const id = ++this.nextRequestId
+                        requestId = id
+
+                        this.pending.set(id, {
+                            resolve: value => finish(() => resolve(value as T)),
+                            reject: error => finish(() => reject(error)),
                         })
 
                         try {
                             this.worker.postMessage(
                                 {
                                     type: 'call',
-                                    requestId,
+                                    requestId: id,
                                     method,
                                     args,
                                 } satisfies WorkerRequest,
                                 transfer
                             )
                         } catch (error) {
-                            this.pending.delete(requestId)
-                            reject(toOpfsRecordStoreError(error))
+                            this.pending.delete(id)
+                            finish(() => reject(toOpfsRecordStoreError(error)))
                         }
-                    })
-            )
+                    },
+                    error => finish(() => reject(error as Error))
+                )
+            })
         )
     }
 

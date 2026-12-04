@@ -53,6 +53,14 @@ export type WriteOptions = {
      * The caller's buffer becomes detached. Only valid for ArrayBuffer.
      */
     transfer?: boolean
+    /** Abort the write before or during file I/O. */
+    signal?: AbortSignal
+}
+
+/** Read options. */
+export type ReadOptions = {
+    /** Abort the read before or during file I/O. */
+    signal?: AbortSignal
 }
 
 /** Options accepted by `createOpfsRecordStore()`. */

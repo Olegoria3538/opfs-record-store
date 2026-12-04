@@ -69,8 +69,8 @@ createOpfsRecordStore<M extends JsonObject, Ext = {}>(
 
 | Метод | Назначение |
 | --- | --- |
-| `write(id, source, metadata, { transfer? })` | Записать или заменить запись. |
-| `read(id, target)` | Прочитать байты или метаданные; вернёт `null`, если записи нет. |
+| `write(id, source, metadata, { transfer?, signal? })` | Записать или заменить запись. |
+| `read(id, target, { signal? })` | Прочитать байты или метаданные; вернёт `null`, если записи нет. |
 | `getMeta(id)` | Вернуть метаданные без обновления LRU. |
 | `has(id)` | Проверить только наличие метаданных. |
 | `delete(id)` | Удалить метаданные и файл; вернёт `false`, если записи нет. |
@@ -89,9 +89,13 @@ write(
   id: string,
   source: ArrayBuffer | SharedArrayBuffer | Blob | File | string,
   metadata: M,
-  options?: { transfer?: boolean }
+  options?: { transfer?: boolean; signal?: AbortSignal }
 ): Promise<{ meta: StoredMeta<M>; evicted: string[] }>
 ```
+
+`write()` и `read()` принимают опциональный `AbortSignal`. При отмене операция
+завершается с `ABORTED` на ближайшей проверке. Если metadata уже закоммичена,
+запись не откатывается.
 
 ### `read()`
 
@@ -147,7 +151,7 @@ SAB_UNAVAILABLE, LOCKS_UNAVAILABLE, OPFS_UNAVAILABLE, WORKER_ERROR,
 SERIALIZATION_ERROR
 
 Lifecycle/extensions:
-CLOSED, METHOD_NOT_FOUND, DUPLICATE_METHOD, EXTENSION_ERROR
+CLOSED, ABORTED, METHOD_NOT_FOUND, DUPLICATE_METHOD, EXTENSION_ERROR
 
 Хранилище:
 QUOTA_EXCEEDED, PERMISSION_DENIED, STORAGE_IN_USE, STORAGE_LOCKED,

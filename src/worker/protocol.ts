@@ -23,8 +23,15 @@ export type DestroyRequest = {
     requestId: number
 }
 
-export type WorkerRequest =
+export type AbortRequest = {
+    type: 'abort'
+    requestId: number
+}
+
+export type SessionRequest =
     InitRequest | CallRequest | CloseRequest | DestroyRequest
+
+export type WorkerRequest = SessionRequest | AbortRequest
 
 export type WorkerResponse =
     | {
