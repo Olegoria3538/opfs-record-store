@@ -1,19 +1,31 @@
 # opfs-record-store
 
-OPFS record storage with flat JSON metadata, indexed invalidation and optional
-LRU eviction.
+OPFS-backed record storage for large binary values with flat JSON metadata,
+indexed invalidation and LRU eviction.
 
 Status: `0.1.0` — experimental, API may change.
 
-## Features
+## Problem
 
-- Bytes live in OPFS, metadata lives in IndexedDB.
-- Stores `ArrayBuffer`, `SharedArrayBuffer`, `Blob`, `File` and `string`.
-- Flat JSON metadata: primitives or arrays of primitives.
-- `invalidate(field, value)` over declared metadata indexes.
+Browsers provide two useful but incomplete primitives:
+
+- **OPFS** is good for large files, but has no metadata, indexes or LRU.
+- **IndexedDB** has indexes and transactions, but is a poor fit for large
+  binary payloads.
+
+Apps that cache snapshots, images or exported files need both: bytes on disk and
+searchable metadata. This library keeps bytes in OPFS and metadata in
+IndexedDB, then coordinates access through one dedicated worker per tab and a
+Web Lock per namespace.
+
+## What it provides
+
+- `ArrayBuffer`, `SharedArrayBuffer`, `Blob`, `File` and `string` values.
+- Flat JSON metadata with indexed `invalidate(field, value)`.
 - Optional LRU eviction with `maxFiles`.
-- One dedicated worker per tab, coordinated by Web Locks.
-- Typed worker-side extensions.
+- Zero-copy `SharedArrayBuffer` reads and writes.
+- Recovery after crashes and interrupted writes.
+- Multi-tab coordination through Web Locks.
 - No runtime dependencies.
 
 ## Install
@@ -55,50 +67,51 @@ await storage.invalidate('group', 'batch-1')
 await storage.close()
 ```
 
-`createOpfsRecordStore()` validates options synchronously: invalid options throw
-`OpfsRecordStoreError` directly. For valid options it returns immediately;
-initialization runs in the worker and calls wait for readiness automatically.
-Initialization failures reject the current and later operations. Worker creation
-can also throw synchronously with `WORKER_ERROR`.
+Options are validated synchronously. For valid options, the factory returns
+immediately; initialization runs in the worker and calls wait for readiness.
+Initialization failures reject current and later operations. Worker creation can
+throw synchronously with `WORKER_ERROR`.
 
 ## API
 
 ```ts
-function createOpfsRecordStore<M extends JsonObject, Ext = {}>(
+createOpfsRecordStore<M extends JsonObject, Ext = {}>(
   options: OpfsRecordStoreOptions<M>
 ): RecordStoreWithExt<M, Ext>
-
-class OpfsRecordStore<M extends JsonObject> {
-  write(
-    id: string,
-    source: WriteSource,
-    metadata: M,
-    options?: { transfer?: boolean }
-  ): Promise<{ meta: StoredMeta<M>; evicted: string[] }>
-
-  read(id: string, target: 'arraybuffer'): Promise<ReadResult<M, ArrayBuffer> | null>
-  read(id: string, target: 'sharedarraybuffer'): Promise<ReadResult<M, SharedArrayBuffer> | null>
-  read(id: string, target: 'blob'): Promise<ReadResult<M, Blob> | null>
-  read(id: string, target: 'blob-copy'): Promise<ReadResult<M, Blob> | null>
-  read(id: string, target: 'file'): Promise<ReadResult<M, File> | null>
-  read(id: string, target: 'text'): Promise<ReadResult<M, string> | null>
-  read(id: string, target: SharedArrayBuffer): Promise<ReadResult<M, SharedArrayBuffer> | null>
-
-  getMeta(id: string): Promise<StoredMeta<M> | null>
-  has(id: string): Promise<boolean>
-  delete(id: string): Promise<boolean>
-  invalidate<K extends keyof M & string>(name: K, value: M[K]): Promise<string[]>
-
-  list(): Promise<StoredMeta<M>[]>
-  stats(): Promise<{ count: number; bytes: number; maxFiles: number }>
-  prune(): Promise<string[]>
-  clear(): Promise<void>
-  destroy(): Promise<void>
-  close(): Promise<void>
-
-  call<T = unknown>(method: string, ...args: unknown[]): Promise<T>
-}
 ```
+
+| Method | Purpose |
+| --- | --- |
+| `write(id, source, metadata, { transfer? })` | Write or replace a record. Returns metadata and evicted ids. |
+| `read(id, target)` | Read bytes or metadata; `null` when the record is absent. |
+| `getMeta(id)` | Return metadata without touching LRU. |
+| `has(id)` | Check metadata existence only. |
+| `delete(id)` | Delete metadata and file; `false` when absent. |
+| `invalidate(field, value)` | Delete records by indexed metadata. Returns ids. |
+| `list()` | List metadata for the namespace. |
+| `stats()` | Return `{ count, bytes, maxFiles }`. |
+| `prune()` | Evict LRU records down to `maxFiles`. |
+| `clear()` | Delete records, keep namespace config. |
+| `destroy()` | Delete the current database and OPFS directory, then close. |
+| `close()` | Wait for accepted work, then stop the worker. |
+| `call(method, ...args)` | Call a custom worker extension. |
+
+### Read targets
+
+| Target | Result |
+| --- | --- |
+| `'arraybuffer'` | New `ArrayBuffer`, transferred from the worker. |
+| `'sharedarraybuffer'` | New `SharedArrayBuffer`, shared with the page. |
+| `'blob'` | File-backed `Blob`; may become unreadable if the record changes. |
+| `'blob-copy'` | Independent `Blob`; reads the full file into memory. |
+| `'file'` | File-backed `File`; may become unreadable if the record changes. |
+| `'text'` | UTF-8 decoded string. |
+| `SharedArrayBuffer` | Fills the supplied SAB; lowest-allocation read. |
+
+`'blob'` and `'file'` do not copy bytes into JS, but replacing, deleting,
+evicting, invalidating or clearing the record can invalidate them, including
+changes from another tab. Use `'blob-copy'` when the result must outlive
+storage changes.
 
 ### Types
 
@@ -114,15 +127,6 @@ type WriteSource =
   | File
   | string
 
-type ReadTarget =
-  | 'arraybuffer'
-  | 'sharedarraybuffer'
-  | 'blob'
-  | 'blob-copy'
-  | 'file'
-  | 'text'
-  | SharedArrayBuffer
-
 type StoredMeta<M> = {
   id: string
   namespace: string
@@ -136,13 +140,10 @@ type StoredMeta<M> = {
 type ReadResult<M, T> = { data: T; meta: StoredMeta<M> }
 ```
 
-Metadata is flat. Nested objects and nested arrays are rejected with
-`INVALID_METADATA`. Indexed fields must be primitives; arrays cannot be indexed.
-
-`read('blob')` and `read('file')` are file-backed: replacing, deleting, evicting,
-invalidating or clearing the record can make them unreadable, including changes
-from another tab. Use `read('blob-copy')` for an independent Blob. It reads the
-whole file into an ArrayBuffer inside the namespace lock, increasing peak memory.
+Metadata is flat: top-level primitives or arrays of primitives. Nested objects
+and nested arrays are rejected with `INVALID_METADATA`. Indexed fields must be
+primitives; arrays cannot be indexed. `read('file')` uses the record id as its
+name; `File.name`, `File.type` and `File.lastModified` are not persisted.
 
 ## Options
 
@@ -154,7 +155,7 @@ whole file into an ArrayBuffer inside the namespace lock, increasing peak memory
 | `maxFiles` | File limit; defaults to `Infinity`. Enables LRU when finite. |
 | `workerFactory` | Optional custom dedicated worker factory. |
 
-Storage paths:
+Storage layout:
 
 ```text
 OPFS: opfs-record-store/<encoded-namespace>/v<encoded-storageVersion>/s<SCHEMA_VERSION>/files/
@@ -164,57 +165,51 @@ IDB:  opfs-record-store:<encoded-namespace>:v<encoded-storageVersion>:s<SCHEMA_V
 `maxFiles` and `indexedFields` are persisted. To change them, use a new
 `storageVersion` or call `destroy()` and reopen. `clear()` keeps the config.
 
-## Behavior
+## Semantics
 
-- `write()` commits the record, then evicts LRU entries best-effort.
-- `prune()` performs the same eviction explicitly.
+- `write()` commits the record, then evicts LRU entries best-effort. A failed
+  eviction does not reject an already committed write.
+- `prune()` performs eviction explicitly.
 - `read()` updates LRU only when `maxFiles` is finite.
 - `getMeta()`, `has()` and `list()` do not touch LRU.
 - Initialization runs recovery: removes orphan files and metadata whose file is
   missing. It does not prune.
 - `read()` returns `null` when metadata is absent.
-- A missing or corrupt file rejects with `FILE_MISSING` or `FILE_CORRUPTED` and
-  does not delete metadata. `has()` and `getMeta()` only check metadata.
-- `read('file')` uses the record id as its name. `File.name`, `File.type` and
-  `File.lastModified` are not persisted; put them in metadata if needed.
+- Missing or corrupt files reject with `FILE_MISSING` or `FILE_CORRUPTED`;
+  metadata is not deleted. `has()` and `getMeta()` only check metadata.
 - `clear()` removes records but keeps the namespace config.
 - `destroy()` removes the current database and OPFS directory, then closes the
   instance. If another library client holds the namespace, it rejects with
   `STORAGE_IN_USE` before deletion. An external IndexedDB connection blocking an
   already-started deletion is waited for; there is no timeout. If deletion fails
-  after it starts, the instance closes because storage may be partial. Later
-  calls reject with `CLOSED`.
+  after it starts, the instance closes because storage may be partial.
 - Strings are encoded and decoded as UTF-8.
 
-All operations of one namespace are serialized by a single exclusive Web Lock.
-A slow 200 MB read or write blocks other tabs of the same namespace. Each worker
-also holds a shared `client:<dbName>` lock for `destroy()` checks.
+All operations of one namespace are serialized by one exclusive Web Lock. A slow
+200 MB read or write blocks other tabs of the same namespace. Each worker also
+holds a shared `client:<dbName>` lock for `destroy()` checks.
 
 ## Memory
 
 - `write(id, sharedArrayBuffer)` shares the SAB with the worker; no copy.
 - `write(id, arrayBuffer, metadata, { transfer: true })` transfers the buffer.
-  Without `transfer`, the ArrayBuffer is cloned once by `postMessage`.
+  Without `transfer`, `postMessage` clones the ArrayBuffer once.
 - `write(id, blobOrFile, metadata)` streams chunks into OPFS.
 - `read(id, targetSharedArrayBuffer)` reads directly into the supplied SAB.
 - `read(id, 'arraybuffer')` allocates one buffer in the worker and transfers it.
 - `read(id, 'sharedarraybuffer')` allocates one SAB and shares it.
-- `read(id, 'blob' | 'file')` returns file-backed objects, with the lifetime
-  caveat above; no bytes are copied into a JS buffer.
-- `read(id, 'blob-copy')` returns an independent Blob using a full-size
-  ArrayBuffer plus Blob creation in the worker.
-- ArrayBuffer and SharedArrayBuffer results contain the bytes when `read()`
-  resolves and do not depend on the OPFS file. Mutating them does not update
-  storage; call `write()` to persist changes. Do not access a supplied SAB
-  target while its `read()` is still running.
+- `read(id, 'blob' | 'file')` returns file-backed objects without copying bytes.
+- `read(id, 'blob-copy')` uses a full-size ArrayBuffer plus Blob creation.
 - `read(id, 'text')` allocates a byte buffer and a decoded string.
 - OPFS I/O uses 8 MiB views/chunks.
+- ArrayBuffer/SAB results contain the bytes when `read()` resolves and do not
+  depend on the OPFS file. Mutating them does not update storage; call `write()`.
 
 ## Errors
 
 All rejected operations return `OpfsRecordStoreError`. `code` is the stable
-contract; `message` is optional; `details` carries context. Raw DOMExceptions
-do not cross the worker boundary.
+contract; `message` is optional; `details` carries context. Raw DOMExceptions do
+not cross the worker boundary.
 
 ```text
 Validation:
@@ -235,21 +230,19 @@ FILE_MISSING, FILE_CORRUPTED, METADATA_CORRUPTED, CONFIG_MISMATCH,
 STORAGE_ERROR
 ```
 
-`STORAGE_ERROR` is the fallback. Check `error.code`, not `message`, in
-application logic.
+`STORAGE_ERROR` is the fallback. Branch on `error.code`, not `message`.
 
 ## Custom worker methods
 
-Extensions must be registered in the worker bundle:
+Extensions live in the worker bundle and are exposed as typed client methods:
 
 ```ts
 // storage.worker.ts
 import { createOpfsRecordStoreWorker } from 'opfs-record-store/worker'
 
-type Meta = { group: string }
 type Ext = { firstByte(id: string): number | null }
 
-createOpfsRecordStoreWorker<Meta, Ext>({
+createOpfsRecordStoreWorker<{ group: string }, Ext>({
   extensions: {
     async firstByte(ctx, id) {
       const bytes = await ctx.readAt(id, 0, 1)
@@ -259,24 +252,9 @@ createOpfsRecordStoreWorker<Meta, Ext>({
 })
 ```
 
-Pass the worker to the client:
-
-```ts
-const storage = createOpfsRecordStore<Meta, Ext>({
-  namespace: 'records',
-  storageVersion: 1,
-  indexedFields: ['group'],
-  workerFactory: () =>
-    new Worker(new URL('./storage.worker.ts', import.meta.url), {
-      type: 'module',
-    }),
-})
-
-await storage.firstByte('record-1')
-```
-
-Extension arguments and results must be structured-cloneable. `ExtensionContext`
-provides `namespace`, `getMeta()`, `readAt()` and `touch()`.
+Create the worker from this entry and pass it with `workerFactory`. Arguments
+and results must be structured-cloneable. `ExtensionContext` provides
+`namespace`, `getMeta()`, `readAt()` and `touch()`.
 
 ## Browser support
 
@@ -289,10 +267,11 @@ Tested in Chromium, Firefox and Playwright WebKit, including multi-tab and
 
 ## Limitations
 
+- No cross-record transactions or queries beyond `invalidate()`.
+- No quota manager; browser quota errors surface as `QUOTA_EXCEEDED`.
+- No automatic schema migration or cleanup of old versions.
 - Metadata is flat: no nested objects or arrays.
-- `read('text')` always decodes as UTF-8.
 - `id` must encode to at most 200 characters (`INVALID_ID`).
-- No automatic schema migration; old versions are not removed.
 - A frozen tab holding the namespace lock blocks other tabs.
 - `close()` waits for accepted operations and has no timeout.
 
