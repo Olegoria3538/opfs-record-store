@@ -94,7 +94,8 @@ write(
 
 `write()` and `read()` accept an optional `AbortSignal`. Aborting rejects with
 `ABORTED` when the operation reaches its next checkpoint. Once a write has
-committed metadata, it is not rolled back.
+committed metadata, it is not rolled back. An aborted read into a supplied
+`SharedArrayBuffer` may leave it partially filled.
 
 ### `read()`
 
