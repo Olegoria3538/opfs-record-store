@@ -3,7 +3,7 @@
 OPFS record storage for large binary values with flat JSON metadata, indexed
 invalidation and LRU eviction.
 
-Status: `0.1.0` — experimental, API may change.
+Status: `0.1.*` — experimental, API may change.
 
 [Русская версия](README.ru.md)
 
