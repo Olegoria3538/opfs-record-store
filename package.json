@@ -29,6 +29,14 @@
   "sideEffects": [
     "./dist/worker/default.js"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Olegoria3538/opfs-record-store.git"
+  },
+  "homepage": "https://github.com/Olegoria3538/opfs-record-store#readme",
+  "bugs": {
+    "url": "https://github.com/Olegoria3538/opfs-record-store/issues"
+  },
   "scripts": {
     "build": "vite build && tsc -p tsconfig.dts.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json",
