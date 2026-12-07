@@ -118,10 +118,7 @@ depend on the OPFS file.
 | `workerFactory` | Optional custom dedicated worker factory. |
 
 The default worker is loaded dynamically from a separate chunk and started as
-a Blob worker. With `workerFactory`, that chunk is not loaded. It may still be
-emitted by the app's build. The factory returns synchronously; operations wait
-for initialization. Default worker loading failures reject operations with
-`WORKER_ERROR`.
+a Blob worker. With `workerFactory`, that chunk is not loaded.
 
 Storage layout:
 
