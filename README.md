@@ -187,17 +187,12 @@ createOpfsRecordStoreWorker<Meta, Ext>({
 })
 ```
 
-`ctx` is an `ExtensionContext<Meta>`, the first argument of every extension. The
-library creates it inside the worker; the client does not pass it.
-
+`ctx` is an `ExtensionContext<Meta>`:
 - `ctx.namespace` — current namespace.
 - `ctx.getMeta(id)` — record metadata or `null`; does not touch LRU.
 - `ctx.readAt(id, offset, length)` — range bytes or `null` when the record, file
   or range is missing; does not touch LRU.
 - `ctx.touch(id)` — explicitly update LRU; no-op when `maxFiles` is `Infinity`.
-
-All `ctx` calls run in the worker under the same namespace lock as other
-operations. They are not additional client RPC calls.
 
 Connect the worker through `workerFactory`:
 
