@@ -1,16 +1,19 @@
-type SchedulerLike = {
-    yield?: () => Promise<void>
-}
+let channel: MessageChannel | undefined
+const waiters: Array<() => void> = []
 
-export async function yieldToEventLoop(): Promise<void> {
-    const scheduler = (globalThis as { scheduler?: SchedulerLike }).scheduler
-
-    if (scheduler?.yield) {
-        await scheduler.yield()
-        return
+export function yieldToEventLoop(): Promise<void> {
+    // Let incoming messages (including abort) run between I/O chunks.
+    // scheduler.yield() prioritizes its continuation over those messages.
+    if (!channel) {
+        // Reuse the channel until the worker is terminated.
+        channel = new MessageChannel()
+        channel.port1.onmessage = () => {
+            waiters.shift()?.()
+        }
     }
 
-    await new Promise<void>(resolve => {
-        setTimeout(resolve, 0)
+    return new Promise<void>(resolve => {
+        waiters.push(resolve)
+        channel!.port2.postMessage(null)
     })
 }

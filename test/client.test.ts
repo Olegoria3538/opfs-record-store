@@ -94,6 +94,39 @@ describe('client close', () => {
 })
 
 describe('client abort', () => {
+    it.each(['ready', 'init-error'] as const)(
+        'aborts before initialization finishes with %s',
+        async type => {
+            vi.useFakeTimers()
+            const { storage, worker, messages } = createClient(false)
+            const controller = new AbortController()
+            const settled = vi.fn()
+            const read = storage.read('a', 'text', {
+                signal: controller.signal,
+            })
+            void read.then(settled, settled)
+
+            controller.abort()
+            await flushMicrotasks()
+            expect(settled).toHaveBeenCalledWith(
+                expect.objectContaining({ code: 'ABORTED' })
+            )
+
+            worker.onmessage!({
+                data:
+                    type === 'ready'
+                        ? { type }
+                        : {
+                              type,
+                              error: { name: 'Error', code: 'WORKER_ERROR' },
+                          },
+            })
+            await flushMicrotasks()
+            expect(messages.map(message => message.type)).toEqual(['init'])
+            await expect(read).rejects.toMatchObject({ code: 'ABORTED' })
+        }
+    )
+
     it('rejects an already aborted operation without sending a call', async () => {
         const { storage, messages } = createClient()
         const controller = new AbortController()
@@ -114,6 +147,8 @@ describe('client abort', () => {
         const read = storage.read('a', 'arraybuffer', {
             signal: controller.signal,
         })
+        const settled = vi.fn()
+        void read.then(settled, settled)
 
         await flushMicrotasks()
         expect(messages.map(message => message.type)).toEqual(['init', 'call'])
@@ -123,6 +158,8 @@ describe('client abort', () => {
 
         const abort = messages.find(message => message.type === 'abort')!
         expect(abort).toEqual({ type: 'abort', requestId: 1 })
+        // The worker must stop touching caller-owned buffers before rejection.
+        expect(settled).not.toHaveBeenCalled()
 
         worker.onmessage!({
             data: {
@@ -414,11 +451,16 @@ describe('synchronous factory', () => {
         await storage.close()
     })
 
-    it('keeps initialization timeouts observable without leaking the worker', async () => {
+    it('waits for worker readiness without an initialization timeout', async () => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
         const { storage, worker } = createClient(false)
+        const finished = vi.fn()
         const close = storage.close()
-        await vi.advanceTimersByTimeAsync(30_000)
+        void close.then(finished)
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(finished).not.toHaveBeenCalled()
+        expect(worker.terminate).not.toHaveBeenCalled()
+        worker.onerror!({ message: 'worker failed during initialization' })
         await close
         await expect(storage.stats()).rejects.toMatchObject({
             code: 'WORKER_ERROR',

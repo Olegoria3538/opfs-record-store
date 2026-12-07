@@ -10,6 +10,7 @@
             import { createOpfsRecordStore } from '/dist/index.js'
             import { testVersionIsolation } from './version-isolation.js'
             import { testNativeIndexedDB } from './native-indexed-db.js'
+            import { testAbort } from './abort.js'
 
             const result = document.body
 
@@ -269,6 +270,7 @@
 
                 await testVersionIsolation()
                 await testNativeIndexedDB()
+                const abort = await testAbort()
 
                 result.dataset.result = 'ok'
                 result.textContent = JSON.stringify({
@@ -280,6 +282,7 @@
                     queue: true,
                     versionIsolation: true,
                     nativeIndexedDB: true,
+                    abort,
                 })
             } catch (error) {
                 fail(error)

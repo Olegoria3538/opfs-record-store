@@ -6,28 +6,30 @@ import {
 import type { Extensions, Meta } from './custom.worker'
 
 async function run() {
-    const storage = createOpfsRecordStore<Meta>({
-        namespace: `vite-default-${crypto.randomUUID()}`,
-        storageVersion: 1,
-        indexedFields: ['group'],
-    })
-    try {
-        await storage.write('a', 'default worker', { group: 'test' })
-        if ((await storage.read('a', 'text'))?.data !== 'default worker') {
-            throw new Error('default worker returned incorrect bytes')
+    if (!new URLSearchParams(location.search).has('custom-only')) {
+        const storage = createOpfsRecordStore<Meta, 'group'>({
+            namespace: `vite-default-${crypto.randomUUID()}`,
+            storageVersion: 1,
+            indexedFields: ['group'],
+        })
+        try {
+            await storage.write('a', 'default worker', { group: 'test' })
+            if ((await storage.read('a', 'text'))?.data !== 'default worker') {
+                throw new Error('default worker returned incorrect bytes')
+            }
+            const copy = await storage.read('a', 'blob-copy')
+            const blob: Blob = copy!.data
+            await storage.clear()
+            if ((await blob.text()) !== 'default worker') {
+                throw new Error('blob-copy depends on a deleted OPFS file')
+            }
+        } finally {
+            await storage.close()
         }
-        const copy = await storage.read('a', 'blob-copy')
-        const blob: Blob = copy!.data
-        await storage.clear()
-        if ((await blob.text()) !== 'default worker') {
-            throw new Error('blob-copy depends on a deleted OPFS file')
-        }
-    } finally {
-        await storage.close()
     }
 
     const customNamespace = `vite-custom-${crypto.randomUUID()}`
-    const custom = createOpfsRecordStore<Meta, Extensions>({
+    const custom = createOpfsRecordStore<Meta, 'group', Extensions>({
         namespace: customNamespace,
         storageVersion: 1,
         indexedFields: ['group'],
@@ -36,7 +38,7 @@ async function run() {
                 type: 'module',
             }),
     })
-    const peer = createOpfsRecordStore<Meta, Extensions>({
+    const peer = createOpfsRecordStore<Meta, 'group', Extensions>({
         namespace: customNamespace,
         storageVersion: 1,
         indexedFields: ['group'],

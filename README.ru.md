@@ -36,7 +36,7 @@ type RecordMeta = {
   revision: number
 }
 
-const storage = createOpfsRecordStore<RecordMeta>({
+const storage = createOpfsRecordStore<RecordMeta, 'group'>({
   namespace: 'records',
   storageVersion: 1,
   indexedFields: ['group'],
@@ -64,15 +64,18 @@ await storage.close()
 ```ts
 createOpfsRecordStore<
   M extends JsonObject,
-  Ext = {},
-  K extends keyof M & string = keyof M & string
->(options: OpfsRecordStoreOptions<M, K>): RecordStoreWithExt<M, Ext, K>
-
-createOpfsRecordStore<M, Ext>()(options) // выводит K для invalidate()
+  K extends keyof M & string = keyof M & string,
+  Ext = {}
+>(options: OpfsRecordStoreOptions<M, K>): RecordStoreWithExt<M, K, Ext>
 ```
 
-Используйте curried-форму или передайте `K` явно, чтобы `invalidate()` предлагал
-только поля из `indexedFields`. Форма `<M>(options)` оставляет `keyof M`.
+Порядок дженериков: метаданные, ключи индексов, расширения. При явном типе
+метаданных используйте `<RecordMeta, 'group'>` (или объединение вроде
+`'group' | 'revision'`), чтобы ограничить `invalidate()`. TypeScript не выводит
+оставшиеся дженерики после указания `<M>`: форма `<M>(options)` по умолчанию
+разрешает все ключи метаданных. Без явных дженериков ключи выводятся из
+`indexedFields`, но метаданные имеют общий тип `JsonObject`. Во время выполнения
+инвалидация разрешена только по полям, действительно указанным в `indexedFields`.
 
 | Метод | Назначение |
 | --- | --- |
@@ -130,6 +133,12 @@ write(
 | `indexedFields` | Поля метаданных для `invalidate`. Только primitive верхнего уровня. |
 | `maxFiles` | Лимит файлов; по умолчанию `Infinity`. При конечном значении включает LRU. |
 | `workerFactory` | Опциональная фабрика кастомного dedicated worker. |
+
+Встроенный worker загружается динамически из отдельного чанка и запускается
+через Blob. При указанном `workerFactory` этот чанк не загружается, хотя может
+остаться среди файлов сборки приложения. Фабрика возвращает объект синхронно;
+операции ожидают инициализацию. Ошибка загрузки встроенного worker отклоняет
+операции с кодом `WORKER_ERROR`.
 
 Размещение:
 
@@ -216,7 +225,7 @@ createOpfsRecordStoreWorker<Meta, Ext>({
 import { createOpfsRecordStore } from 'opfs-record-store'
 import type { Ext, Meta } from './storage.worker'
 
-const storage = createOpfsRecordStore<Meta, Ext>({
+const storage = createOpfsRecordStore<Meta, 'group', Ext>({
   namespace: 'records',
   storageVersion: 1,
   indexedFields: ['group'],

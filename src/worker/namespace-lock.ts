@@ -11,11 +11,12 @@ export function clientLockName(dbName: string): string {
 /** Run work under the exclusive namespace lock. */
 export async function withNamespaceLock<T>(
     dbName: string,
-    work: () => T | Promise<T>
+    work: () => T | Promise<T>,
+    signal?: AbortSignal
 ): Promise<T> {
     return getLocks().request(
         namespaceLockName(dbName),
-        { mode: 'exclusive' },
+        { mode: 'exclusive', signal },
         () => work()
     )
 }

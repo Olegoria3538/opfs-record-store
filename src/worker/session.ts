@@ -185,50 +185,55 @@ export function createStorageSession<
         }
 
         const core = await getCore()
-        const value = await withNamespaceLock(dbName, async () => {
-            throwIfAborted(signal)
+        const value = await withNamespaceLock(
+            dbName,
+            async () => {
+                throwIfAborted(signal)
 
-            if (CORE_METHODS.has(request.method)) {
-                return callCoreMethod(
-                    core,
-                    request.method,
-                    request.args,
-                    signal
-                )
-            }
+                if (CORE_METHODS.has(request.method)) {
+                    return callCoreMethod(
+                        core,
+                        request.method,
+                        request.args,
+                        signal
+                    )
+                }
 
-            const handler = extensions[request.method]
+                const handler = extensions[request.method]
 
-            if (!handler) {
-                throw new OpfsRecordStoreError(
-                    'METHOD_NOT_FOUND',
-                    `Unknown storage method "${request.method}"`
-                )
-            }
+                if (!handler) {
+                    throw new OpfsRecordStoreError(
+                        'METHOD_NOT_FOUND',
+                        `Unknown storage method "${request.method}"`
+                    )
+                }
 
-            try {
-                return await handler(
-                    createExtensionContext(core),
-                    ...request.args
-                )
-            } catch (error) {
-                if (error instanceof OpfsRecordStoreError) throw error
+                try {
+                    return await handler(
+                        createExtensionContext(core),
+                        ...request.args
+                    )
+                } catch (error) {
+                    if (error instanceof OpfsRecordStoreError) throw error
 
-                throw new OpfsRecordStoreError(
-                    'EXTENSION_ERROR',
-                    `Extension "${request.method}" failed`,
-                    {
-                        method: request.method,
-                        name: error instanceof Error ? error.name : undefined,
-                        message:
-                            error instanceof Error
-                                ? error.message
-                                : String(error),
-                    },
-                    { cause: error }
-                )
-            }
-        })
+                    throw new OpfsRecordStoreError(
+                        'EXTENSION_ERROR',
+                        `Extension "${request.method}" failed`,
+                        {
+                            method: request.method,
+                            name:
+                                error instanceof Error ? error.name : undefined,
+                            message:
+                                error instanceof Error
+                                    ? error.message
+                                    : String(error),
+                        },
+                        { cause: error }
+                    )
+                }
+            },
+            signal
+        )
 
         return {
             type: 'response',

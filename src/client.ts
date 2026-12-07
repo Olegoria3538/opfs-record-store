@@ -4,6 +4,7 @@ import {
     toOpfsRecordStoreError,
 } from './errors.js'
 import type {
+    InitOptions,
     JsonObject,
     OpfsRecordStoreOptions,
     ReadOptions,
@@ -33,8 +34,8 @@ export type RemoteExt<Ext> = {
 /** Store with typed extension methods attached. */
 export type RecordStoreWithExt<
     M extends JsonObject,
-    Ext,
     K extends keyof M & string = keyof M & string,
+    Ext = {},
 > = OpfsRecordStore<M, K> & RemoteExt<Ext>
 
 /** Namespace-scoped OPFS record store. */
@@ -42,7 +43,7 @@ export class OpfsRecordStore<
     M extends JsonObject,
     K extends keyof M & string = keyof M & string,
 > {
-    private readonly worker: Worker
+    private worker: Worker | null = null
     private readonly pending = new Map<number, PendingRequest>()
     private pendingCount = 0
     private readonly idleResolvers = new Set<() => void>()
@@ -53,30 +54,23 @@ export class OpfsRecordStore<
     private workerError: Error | null = null
     private resolveInit!: () => void
     private rejectInit!: (error: Error) => void
-    private initTimer: ReturnType<typeof setTimeout> | null = null
 
     private constructor(options: OpfsRecordStoreOptions<M, K>) {
         const initOptions = normalizeOptions(options)
-        let worker: Worker
+        let worker: Worker | undefined
 
         try {
-            worker = options.workerFactory
-                ? options.workerFactory()
-                : createDefaultWorker()
+            if (options.workerFactory) {
+                worker = options.workerFactory()
+            } else if (typeof Worker === 'undefined') {
+                throw new OpfsRecordStoreError(
+                    'WORKER_ERROR',
+                    'Worker is unavailable in this environment'
+                )
+            }
         } catch (error) {
-            if (error instanceof OpfsRecordStoreError) throw error
-
-            throw new OpfsRecordStoreError(
-                'WORKER_ERROR',
-                'Failed to create storage worker',
-                {
-                    name: error instanceof Error ? error.name : undefined,
-                },
-                { cause: error }
-            )
+            throw workerCreationError(error)
         }
-
-        this.worker = worker
 
         this.ready = new Promise<void>((resolve, reject) => {
             this.resolveInit = resolve
@@ -84,10 +78,29 @@ export class OpfsRecordStore<
         })
         void this.ready.catch(() => undefined)
 
-        this.worker.onmessage = event => {
+        if (worker) {
+            this.initializeWorker(worker, initOptions)
+        } else {
+            void this.initializeDefaultWorker(initOptions)
+        }
+    }
+
+    private async initializeDefaultWorker(options: InitOptions): Promise<void> {
+        try {
+            const { default: DefaultWorker } =
+                await import('./worker/default?worker&inline')
+            this.initializeWorker(new DefaultWorker(), options)
+        } catch (error) {
+            this.failWorker(workerCreationError(error))
+        }
+    }
+
+    private initializeWorker(worker: Worker, options: InitOptions): void {
+        this.worker = worker
+        worker.onmessage = event => {
             this.handleMessage(event.data)
         }
-        this.worker.onerror = event => {
+        worker.onerror = event => {
             this.failWorker(
                 new OpfsRecordStoreError(
                     'WORKER_ERROR',
@@ -95,7 +108,7 @@ export class OpfsRecordStore<
                 )
             )
         }
-        this.worker.onmessageerror = () => {
+        worker.onmessageerror = () => {
             this.failWorker(
                 new OpfsRecordStoreError(
                     'WORKER_ERROR',
@@ -104,19 +117,10 @@ export class OpfsRecordStore<
             )
         }
 
-        this.initTimer = setTimeout(() => {
-            this.failWorker(
-                new OpfsRecordStoreError(
-                    'WORKER_ERROR',
-                    'Storage worker initialization timed out'
-                )
-            )
-        }, 30_000)
-
         try {
-            this.worker.postMessage({
+            worker.postMessage({
                 type: 'init',
-                options: initOptions,
+                options,
             } satisfies WorkerRequest)
         } catch (error) {
             this.failWorker(
@@ -133,10 +137,10 @@ export class OpfsRecordStore<
     /** Create a store and attach its typed extensions; invalid options throw synchronously. */
     static create<
         M extends JsonObject,
-        Ext = {},
         K extends keyof M & string = keyof M & string,
-    >(options: OpfsRecordStoreOptions<M, K>): RecordStoreWithExt<M, Ext, K> {
-        return attachExtensions<M, Ext, K>(new OpfsRecordStore<M, K>(options))
+        Ext = {},
+    >(options: OpfsRecordStoreOptions<M, K>): RecordStoreWithExt<M, K, Ext> {
+        return attachExtensions<M, K, Ext>(new OpfsRecordStore<M, K>(options))
     }
 
     /**
@@ -293,8 +297,7 @@ export class OpfsRecordStore<
                 await this.sendControl('close').catch(() => undefined)
             }
         } finally {
-            this.clearInitTimer()
-            this.worker.terminate()
+            this.worker?.terminate()
             this.rejectAll(
                 new OpfsRecordStoreError('CLOSED', 'Storage is closed')
             )
@@ -343,11 +346,21 @@ export class OpfsRecordStore<
                 }
 
                 const onAbort = () => {
-                    if (requestId === null) return
+                    if (requestId === null) {
+                        finish(() =>
+                            reject(
+                                new OpfsRecordStoreError(
+                                    'ABORTED',
+                                    'Operation aborted'
+                                )
+                            )
+                        )
+                        return
+                    }
                     if (!this.pending.has(requestId)) return
 
                     try {
-                        this.worker.postMessage({
+                        this.worker!.postMessage({
                             type: 'abort',
                             requestId,
                         } satisfies WorkerRequest)
@@ -389,7 +402,7 @@ export class OpfsRecordStore<
                         })
 
                         try {
-                            this.worker.postMessage(
+                            this.worker!.postMessage(
                                 {
                                     type: 'call',
                                     requestId: id,
@@ -454,8 +467,7 @@ export class OpfsRecordStore<
             throw error
         } finally {
             if (this.closed) {
-                this.clearInitTimer()
-                this.worker.terminate()
+                this.worker?.terminate()
                 this.rejectAll(
                     new OpfsRecordStoreError('CLOSED', 'Storage is closed')
                 )
@@ -473,7 +485,7 @@ export class OpfsRecordStore<
             })
 
             try {
-                this.worker.postMessage({
+                this.worker!.postMessage({
                     type,
                     requestId,
                 } satisfies WorkerRequest)
@@ -486,7 +498,6 @@ export class OpfsRecordStore<
 
     private handleMessage(message: WorkerResponse): void {
         if (message.type === 'ready') {
-            this.clearInitTimer()
             this.resolveInit()
             return
         }
@@ -513,8 +524,7 @@ export class OpfsRecordStore<
         if (this.workerError) return
         this.workerError = error
         this.closed = true
-        this.clearInitTimer()
-        this.worker.terminate()
+        this.worker?.terminate()
         this.rejectInit(error)
         this.rejectAll(error)
     }
@@ -525,46 +535,26 @@ export class OpfsRecordStore<
         }
         this.pending.clear()
     }
-
-    private clearInitTimer(): void {
-        if (this.initTimer !== null) {
-            clearTimeout(this.initTimer)
-            this.initTimer = null
-        }
-    }
 }
 
 /**
  * Create a store synchronously; operations await initialization.
- * @throws {OpfsRecordStoreError} When options are invalid, or `WORKER_ERROR` when the worker cannot be created.
+ * Default worker loading/creation failures reject operations with `WORKER_ERROR`.
+ * @throws {OpfsRecordStoreError} When options are invalid, Worker is unavailable, or a custom worker factory throws.
  */
 export function createOpfsRecordStore<
     M extends JsonObject,
-    Ext = {},
     K extends keyof M & string = keyof M & string,
->(options: OpfsRecordStoreOptions<M, K>): RecordStoreWithExt<M, Ext, K>
-export function createOpfsRecordStore<M extends JsonObject, Ext = {}>(): <
-    K extends keyof M & string,
->(
-    options: OpfsRecordStoreOptions<M, K>
-) => RecordStoreWithExt<M, Ext, K>
-export function createOpfsRecordStore<M extends JsonObject, Ext = {}>(
-    options?: OpfsRecordStoreOptions<M, any>
-):
-    | RecordStoreWithExt<M, Ext, any>
-    | ((
-          options: OpfsRecordStoreOptions<M, any>
-      ) => RecordStoreWithExt<M, Ext, any>) {
-    if (options) return OpfsRecordStore.create<M, Ext, any>(options)
-
-    return options => OpfsRecordStore.create<M, Ext, any>(options)
+    Ext = {},
+>(options: OpfsRecordStoreOptions<M, K>): RecordStoreWithExt<M, K, Ext> {
+    return OpfsRecordStore.create<M, K, Ext>(options)
 }
 
 function attachExtensions<
     M extends JsonObject,
-    Ext,
     K extends keyof M & string = keyof M & string,
->(storage: OpfsRecordStore<M, K>): RecordStoreWithExt<M, Ext, K> {
+    Ext = {},
+>(storage: OpfsRecordStore<M, K>): RecordStoreWithExt<M, K, Ext> {
     return new Proxy(storage, {
         get(target, property, receiver) {
             if (property === 'then') return undefined
@@ -577,18 +567,15 @@ function attachExtensions<
 
             return (...args: unknown[]) => target.call(property, ...args)
         },
-    }) as RecordStoreWithExt<M, Ext, K>
+    }) as RecordStoreWithExt<M, K, Ext>
 }
 
-function createDefaultWorker(): Worker {
-    if (typeof Worker === 'undefined') {
-        throw new OpfsRecordStoreError(
-            'WORKER_ERROR',
-            'Worker is unavailable in this environment'
-        )
-    }
-
-    return new Worker(new URL('./worker/default.js', import.meta.url), {
-        type: 'module',
-    })
+function workerCreationError(error: unknown): OpfsRecordStoreError {
+    if (error instanceof OpfsRecordStoreError) return error
+    return new OpfsRecordStoreError(
+        'WORKER_ERROR',
+        'Failed to create storage worker',
+        { name: error instanceof Error ? error.name : undefined },
+        { cause: error }
+    )
 }

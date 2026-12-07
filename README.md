@@ -35,7 +35,7 @@ type RecordMeta = {
   revision: number
 }
 
-const storage = createOpfsRecordStore<RecordMeta>({
+const storage = createOpfsRecordStore<RecordMeta, 'group'>({
   namespace: 'records',
   storageVersion: 1,
   indexedFields: ['group'],
@@ -63,15 +63,18 @@ await storage.close()
 ```ts
 createOpfsRecordStore<
   M extends JsonObject,
-  Ext = {},
-  K extends keyof M & string = keyof M & string
->(options: OpfsRecordStoreOptions<M, K>): RecordStoreWithExt<M, Ext, K>
-
-createOpfsRecordStore<M, Ext>()(options) // infers K for invalidate()
+  K extends keyof M & string = keyof M & string,
+  Ext = {}
+>(options: OpfsRecordStoreOptions<M, K>): RecordStoreWithExt<M, K, Ext>
 ```
 
-Use the curried form, or pass `K` explicitly, to limit `invalidate()` to
-configured indexed fields. The direct `<M>(options)` form keeps `keyof M`.
+Generic parameters are metadata, indexed keys, then extensions. With explicit
+metadata, use `<RecordMeta, 'group'>` (or a union such as `'group' | 'revision'`)
+to restrict `invalidate()`. TypeScript does not infer the remaining generic
+parameters after you supply `<M>`: `<M>(options)` defaults to all metadata keys.
+With no explicit generics, indexed keys are inferred from `indexedFields`,
+but metadata keeps the broad `JsonObject` type. At runtime, only fields actually
+listed in `indexedFields` can be used for invalidation.
 
 | Method | Purpose |
 | --- | --- |
@@ -129,6 +132,12 @@ depend on the OPFS file.
 | `indexedFields` | Metadata fields used by `invalidate`. Top-level primitives only. |
 | `maxFiles` | File limit; defaults to `Infinity`. Enables LRU when finite. |
 | `workerFactory` | Optional custom dedicated worker factory. |
+
+The default worker is loaded dynamically from a separate chunk and started as
+a Blob worker. With `workerFactory`, that chunk is not loaded. It may still be
+emitted by the app's build. The factory returns synchronously; operations wait
+for initialization. Default worker loading failures reject operations with
+`WORKER_ERROR`.
 
 Storage layout:
 
@@ -216,7 +225,7 @@ Connect the worker through `workerFactory`:
 import { createOpfsRecordStore } from 'opfs-record-store'
 import type { Ext, Meta } from './storage.worker'
 
-const storage = createOpfsRecordStore<Meta, Ext>({
+const storage = createOpfsRecordStore<Meta, 'group', Ext>({
   namespace: 'records',
   storageVersion: 1,
   indexedFields: ['group'],
