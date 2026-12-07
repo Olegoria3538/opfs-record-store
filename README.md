@@ -60,22 +60,6 @@ await storage.close()
 
 ## API
 
-```ts
-createOpfsRecordStore<
-  M extends JsonObject,
-  K extends keyof M & string = keyof M & string,
-  Ext = {}
->(options: OpfsRecordStoreOptions<M, K>): RecordStoreWithExt<M, K, Ext>
-```
-
-Generic parameters are metadata, indexed keys, then extensions. With explicit
-metadata, use `<RecordMeta, 'group'>` (or a union such as `'group' | 'revision'`)
-to restrict `invalidate()`. TypeScript does not infer the remaining generic
-parameters after you supply `<M>`: `<M>(options)` defaults to all metadata keys.
-With no explicit generics, indexed keys are inferred from `indexedFields`,
-but metadata keeps the broad `JsonObject` type. At runtime, only fields actually
-listed in `indexedFields` can be used for invalidation.
-
 | Method | Purpose |
 | --- | --- |
 | `write(id, source, metadata, { transfer?, signal? })` | Write or replace a record. |
@@ -237,11 +221,6 @@ const storage = createOpfsRecordStore<Meta, 'group', Ext>({
 
 await storage.firstByte('record-1')
 ```
-
-`new URL(..., import.meta.url)` requires worker bundling support in the build
-tool (Vite, Webpack, Rollup, etc.). Arguments and results must be structured
-cloneable. `ExtensionContext` provides `namespace`, `getMeta()`, `readAt()` and
-`touch()`.
 
 ## Why Web Lock
 

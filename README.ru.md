@@ -61,22 +61,6 @@ await storage.close()
 
 ## API
 
-```ts
-createOpfsRecordStore<
-  M extends JsonObject,
-  K extends keyof M & string = keyof M & string,
-  Ext = {}
->(options: OpfsRecordStoreOptions<M, K>): RecordStoreWithExt<M, K, Ext>
-```
-
-Порядок дженериков: метаданные, ключи индексов, расширения. При явном типе
-метаданных используйте `<RecordMeta, 'group'>` (или объединение вроде
-`'group' | 'revision'`), чтобы ограничить `invalidate()`. TypeScript не выводит
-оставшиеся дженерики после указания `<M>`: форма `<M>(options)` по умолчанию
-разрешает все ключи метаданных. Без явных дженериков ключи выводятся из
-`indexedFields`, но метаданные имеют общий тип `JsonObject`. Во время выполнения
-инвалидация разрешена только по полям, действительно указанным в `indexedFields`.
-
 | Метод | Назначение |
 | --- | --- |
 | `write(id, source, metadata, { transfer?, signal? })` | Записать или заменить запись. |
