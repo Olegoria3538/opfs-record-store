@@ -1,6 +1,6 @@
 {
   "name": "opfs-record-store",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Namespace-scoped OPFS record storage with JSON metadata, indexed invalidation and LRU eviction",
   "type": "module",
   "main": "./dist/index.js",
@@ -32,10 +32,6 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Olegoria3538/opfs-record-store.git"
-  },
-  "homepage": "https://github.com/Olegoria3538/opfs-record-store#readme",
-  "bugs": {
-    "url": "https://github.com/Olegoria3538/opfs-record-store/issues"
   },
   "scripts": {
     "build": "vite build && tsc -p tsconfig.dts.json",
